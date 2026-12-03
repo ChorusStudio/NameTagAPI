@@ -18,7 +18,8 @@ public final class NameTagAPI implements ModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(NameTagRegistry::tick);
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> NameTagRegistry.clearAll());
         ServerPlayConnectionEvents.DISCONNECT.register(
-                (handler, server) -> NameTagRegistry.onDisconnect(handler.getPlayer()));
+                (handler, server) ->
+                        server.execute(() -> NameTagRegistry.onDisconnect(handler.getPlayer())));
         // 重生会换成新的 ServerPlayer 实例，把标签搬过去
         ServerPlayerEvents.AFTER_RESPAWN.register(
                 (oldPlayer, newPlayer, alive) -> NameTagRegistry.carryOver(oldPlayer, newPlayer));
