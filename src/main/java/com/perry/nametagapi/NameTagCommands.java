@@ -7,7 +7,7 @@ import com.perry.nametagapi.api.SeeThroughStatus;
 import com.perry.nametagapi.mixin.ClientboundEntityEventPacketAccessor;
 import io.netty.util.internal.shaded.org.jctools.util.UnsafeAccess;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.commands.CommandBuildContext;
+import net.minecraft.commands.CommandPermissionLevels;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.ComponentArgument;
@@ -37,16 +37,16 @@ public final class NameTagCommands {
     }
 
     public static void register() {
-        CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, environment) ->
-                register(dispatcher, buildContext));
+        CommandRegistrationCallback.EVENT.register((dispatcher, _, _) ->
+                register(dispatcher));
     }
 
-    private static void register(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext buildContext) {
+    private static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("nametagapi")
-                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                .requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS))
                 .then(Commands.literal("add")
                         .then(Commands.argument("targets", EntityArgument.entities())
-                                .then(Commands.argument("text", ComponentArgument.textComponent(buildContext))
+                                .then(Commands.argument("text", ComponentArgument.textComponent())
                                         .executes(context -> {
                                             Collection<? extends Entity> targets =
                                                     EntityArgument.getEntities(context, "targets");
