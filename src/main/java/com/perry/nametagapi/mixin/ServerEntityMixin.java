@@ -28,10 +28,8 @@ public abstract class ServerEntityMixin {
      * 既保证「载具先于乘客」，也没有一帧的空档。
      */
     @Inject(method = "sendPairingData", at = @At("TAIL"))
-    private void nametagapi$pairingData(ServerPlayer player,
-                                        Consumer<Packet<ClientGamePacketListener>> out,
-                                        CallbackInfo ci) {
-        NameTagRegistry.onPairingData(this.entity, player, out);
+    private void nametagapi$pairingData(ServerPlayer player, Consumer<Packet<ClientGamePacketListener>> broadcast, CallbackInfo ci) {
+        NameTagRegistry.onPairingData(this.entity, player, broadcast);
     }
 
     @Inject(method = "addPairing", at = @At("TAIL"))

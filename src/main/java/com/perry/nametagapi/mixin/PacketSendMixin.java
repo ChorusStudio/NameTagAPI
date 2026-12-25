@@ -26,9 +26,9 @@ public abstract class PacketSendMixin {
             name = "packet"
     )
     private Packet<?> nametagapi$mergePassengers(Packet<?> packet) {
-        if (!(((Object) this) instanceof ServerGamePacketListenerImpl connection)) {
-            return packet;
+        if (((Object) this) instanceof ServerGamePacketListenerImpl connection) {
+            return NameTagRegistry.rewrite(connection.player, packet);
         }
-        return NameTagRegistry.rewrite(connection.player, packet);
+        return packet;
     }
 }
