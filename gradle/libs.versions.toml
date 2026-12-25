@@ -3,11 +3,11 @@
 fabric-loom = "1.20-SNAPSHOT"
 
 # Minecraft
-minecraft = "26.4"
+minecraft = "26.4.1"
 
 # Mod
 fabric-loader = "0.20.1"
-fabric-api = "0.169.4+26.4"
+fabric-api = "0.170.0+26.4.1"
 
 [plugins]
 fabric-loom = { id = "net.fabricmc.fabric-loom", version.ref = "fabric-loom" }
