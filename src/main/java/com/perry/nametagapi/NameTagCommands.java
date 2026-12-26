@@ -1,9 +1,16 @@
 package com.perry.nametagapi;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.math.Transformation;
+import com.perry.nametagapi.api.DisplayGroup;
+import com.perry.nametagapi.api.DisplayPart;
+import com.perry.nametagapi.api.DisplayTag;
+import com.perry.nametagapi.api.FollowMode;
 import com.perry.nametagapi.api.NameTag;
 import com.perry.nametagapi.api.NameTags;
 import com.perry.nametagapi.api.SeeThroughStatus;
+import com.perry.nametagapi.impl.NameTagPackets;
 import com.perry.nametagapi.impl.NameTagRegistry;
 import com.perry.nametagapi.mixin.ClientboundEntityEventPacketAccessor;
 import io.netty.util.internal.shaded.org.jctools.util.UnsafeAccess;
@@ -13,19 +20,29 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.ComponentArgument;
 import net.minecraft.commands.arguments.EntityArgument;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
-import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityEvent;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import org.joml.Vector3f;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 调试命令，删掉不影响其它文件。
@@ -42,6 +59,7 @@ public final class NameTagCommands {
     }
 
     public static void register() {
+        NameTagDemo.register();
         CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) ->
                 register(dispatcher, buildContext));
     }
@@ -60,6 +78,7 @@ public final class NameTagCommands {
                                     }
                                     return targets.size();
                                 }))))
+                .then(NameTagDemo.command())
                 .then(Commands.literal("demo1")
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             Collection<? extends Entity> targets =
@@ -125,9 +144,34 @@ public final class NameTagCommands {
 
                                 }
                             }
-                            player.connection.send(new ClientboundBundlePacket(packets));
+                            NameTagPackets.send(player, packets);
                             return 0;
                         })))
+                .then(Commands.literal("group")
+                        .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
+                            Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
+                            for (Entity entity : targets) {
+                                NameTags.attach(entity, badge(entity), commandId("group"));
+                            }
+                            return targets.size();
+                        })))
+                .then(Commands.literal("dynamic")
+                        .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
+                            Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
+                            for (Entity entity : targets) {
+                                NameTags.attach(entity, new AlternatingIcon(entity), commandId("dynamic"));
+                            }
+                            return targets.size();
+                        })))
+                .then(Commands.literal("batch")
+                        .then(Commands.argument("target", EntityArgument.entity())
+                                .then(Commands.argument("count", IntegerArgumentType.integer(1, 256)).executes(context -> {
+                                    Entity target = EntityArgument.getEntity(context, "target");
+                                    int count = IntegerArgumentType.getInteger(context, "count");
+                                    NameTags.attach(target, mosaic(target, count), commandId("batch"));
+                                    return count;
+                                }))))
+                .then(followCommand())
                 .then(Commands.literal("clear")
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
@@ -136,6 +180,83 @@ public final class NameTagCommands {
                             }
                             return targets.size();
                         }))));
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> followCommand() {
+        var targets = Commands.argument("targets", EntityArgument.entities());
+        for (FollowMode mode : FollowMode.values()) {
+            targets.then(Commands.literal(mode.name().toLowerCase(Locale.ROOT)).executes(context -> {
+                Collection<? extends Entity> entities = EntityArgument.getEntities(context, "targets");
+                for (Entity entity : entities) {
+                    NameTags.setFollowMode(entity, mode);
+                }
+                return entities.size();
+            }));
+        }
+        return Commands.literal("follow").then(targets);
+    }
+
+    private static DisplayGroup badge(Entity host) {
+        var title = new Display.TextDisplay(EntityType.TEXT_DISPLAY, host.level());
+        title.setText(Component.literal("收藏家"));
+        title.setBillboardConstraints(Display.BillboardConstraints.CENTER);
+        return DisplayTag.builder()
+                .part("title", title)
+                .part("gem", icon(host, Items.AMETHYST_SHARD, -0.65F))
+                .part("cube", cube(host, Blocks.AMETHYST_BLOCK, 0.55F, 0.02F, 0.2F))
+                .priority(10).height(0.35D).build();
+    }
+
+    /** 只创建两个模板。每秒按观察者轮换同一 key 的内容，不需要额外的定时任务。 */
+    private record AlternatingIcon(List<DisplayPart> diamond, List<DisplayPart> emerald) implements DisplayTag {
+        AlternatingIcon(Entity host) {
+            this(List.of(new DisplayPart("icon", icon(host, Items.DIAMOND, 0))),
+                    List.of(new DisplayPart("icon", icon(host, Items.EMERALD, 0))));
+        }
+
+        @Override
+        public List<DisplayPart> parts(Entity observee, ServerPlayer observer) {
+            return observer.tickCount / 20 % 2 == 0 ? this.diamond : this.emerald;
+        }
+
+        @Override
+        public int updateIntervalTicks(ServerPlayer observer) {
+            return 20;
+        }
+    }
+
+    /** 静态组，只在执行命令时创建成员。 */
+    private static DisplayGroup mosaic(Entity host, int count) {
+        int columns = (int) Math.ceil(Math.sqrt(count));
+        int rows = Math.ceilDiv(count, columns);
+        var group = DisplayTag.builder().height(rows * 0.12D + 0.05D);
+        for (int i = 0; i < count; i++) {
+            int x = i % columns;
+            int y = i / columns;
+            Block block = (x + y) % 2 == 0 ? Blocks.SEA_LANTERN : Blocks.AMETHYST_BLOCK;
+            group.part("tile_" + i, cube(host, block, (x - columns * 0.5F) * 0.12F, y * 0.12F, 0.11F));
+        }
+        return group.build();
+    }
+
+    private static Display.ItemDisplay icon(Entity host, Item item, float x) {
+        var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, host.level());
+        icon.setItemStack(new ItemStack(item));
+        icon.setItemTransform(ItemDisplayContext.GUI);
+        position(icon, x, 0.12F, 0.25F);
+        return icon;
+    }
+
+    private static Display.BlockDisplay cube(Entity host, Block block, float x, float y, float size) {
+        var cube = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, host.level());
+        cube.setBlockState(block.defaultBlockState());
+        position(cube, x, y, size);
+        return cube;
+    }
+
+    private static void position(Display display, float x, float y, float size) {
+        display.setBillboardConstraints(Display.BillboardConstraints.CENTER);
+        display.setTransformation(new Transformation(new Vector3f(x, y, 0), null, new Vector3f(size), null));
     }
 
     /**
