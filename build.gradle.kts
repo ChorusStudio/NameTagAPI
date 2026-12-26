@@ -49,7 +49,6 @@ tasks.named<Jar>("jar") {
 publishing {
     publications {
         create<MavenPublication>("mavenJava") {
-            artifactId = base.archivesName.get()
             from(components["java"])
         }
     }
