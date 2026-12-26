@@ -1,0 +1,25 @@
+accessWidener v2 named
+
+# Expose the same display configuration methods as Minecraft 26.4.1 to downstream Loom projects.
+transitive-accessible method net/minecraft/world/entity/Display setTransformation (Lcom/mojang/math/Transformation;)V
+transitive-accessible method net/minecraft/world/entity/Display setTransformationInterpolationDuration (I)V
+transitive-accessible method net/minecraft/world/entity/Display setTransformationInterpolationDelay (I)V
+transitive-accessible method net/minecraft/world/entity/Display setPosRotInterpolationDuration (I)V
+transitive-accessible method net/minecraft/world/entity/Display setBillboardConstraints (Lnet/minecraft/world/entity/Display$BillboardConstraints;)V
+transitive-accessible method net/minecraft/world/entity/Display setBrightnessOverride (Lnet/minecraft/util/Brightness;)V
+transitive-accessible method net/minecraft/world/entity/Display setViewRange (F)V
+transitive-accessible method net/minecraft/world/entity/Display setShadowRadius (F)V
+transitive-accessible method net/minecraft/world/entity/Display setShadowStrength (F)V
+transitive-accessible method net/minecraft/world/entity/Display setWidth (F)V
+transitive-accessible method net/minecraft/world/entity/Display setHeight (F)V
+transitive-accessible method net/minecraft/world/entity/Display setGlowColorOverride (I)V
+
+transitive-accessible method net/minecraft/world/entity/Display$TextDisplay setText (Lnet/minecraft/network/chat/Component;)V
+transitive-accessible method net/minecraft/world/entity/Display$TextDisplay setLineWidth (I)V
+transitive-accessible method net/minecraft/world/entity/Display$TextDisplay setTextOpacity (B)V
+transitive-accessible method net/minecraft/world/entity/Display$TextDisplay setBackgroundColor (I)V
+transitive-accessible method net/minecraft/world/entity/Display$TextDisplay setFlags (B)V
+
+transitive-accessible method net/minecraft/world/entity/Display$ItemDisplay setItemStack (Lnet/minecraft/world/item/ItemStack;)V
+transitive-accessible method net/minecraft/world/entity/Display$ItemDisplay setItemTransform (Lnet/minecraft/world/item/ItemDisplayContext;)V
+transitive-accessible method net/minecraft/world/entity/Display$BlockDisplay setBlockState (Lnet/minecraft/world/level/block/state/BlockState;)V

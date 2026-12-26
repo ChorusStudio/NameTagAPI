@@ -10,7 +10,7 @@ import net.minecraft.world.entity.Entity;
  * <p>
  * 如果不需要高度自定义，只需要最基础的版本，直接 {@link NameTag#simple(Component)} 即可
  * <p>
- * 如果需要更多内容，则最好implement这个接口来进行自定义
+ * 自定义文本可实现此接口。要直接提供一个或多个 Display，请参见 {@link DisplayTag}。
  * <p>
  * 拿到NameTag之后，去{@link NameTags} 处附着在一个实体上即可
  * <p>
@@ -20,6 +20,7 @@ import net.minecraft.world.entity.Entity;
  * 别在里面 attach / detach / clear <b>同一个实体</b>（会 ConcurrentModificationException），
  * 也别改自身状态。
  */
+@FunctionalInterface
 public interface NameTag {
     /**
      * 显示的内容。逐观察者求值：同一条 nametag 可以给不同玩家显示不同内容，
@@ -45,7 +46,7 @@ public interface NameTag {
         return true;
     }
 
-    /** 本条相对上一条再抬高多少格。 */
+    /** 本槽为上方的下一槽留出多少格。 */
     default double lineHeight(ServerPlayer observer) {
         return NameTagConfig.DEFAULT_LINE_HEIGHT;
     }
@@ -74,7 +75,7 @@ public interface NameTag {
     }
 
     /**
-     * 排放优先级：数值越大越靠近玩家头部（视觉上也越低）。
+     * 排放优先级：数值越大越靠近宿主（视觉上也越低）。
      * <p>
      * 同一被观察者上的多条 nametag 会按优先级<b>降序</b>自下而上排列；
      * 优先级相同的保持 attach 顺序（先挂的在下面）。默认 0。

@@ -3,12 +3,12 @@ package com.perry.nametagapi.impl;
 import com.perry.nametagapi.NameTagConfig;
 import com.perry.nametagapi.mixin.DisplayAccessor;
 import com.perry.nametagapi.mixin.TextDisplayAccessor;
+import com.perry.nametagapi.mixin.EntityAccessor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Display;
-import net.minecraft.world.entity.EntityType;
 import org.joml.Vector3f;
 
 import java.util.ArrayList;
@@ -18,9 +18,7 @@ import java.util.UUID;
 /**
  * 一个「服务端并不存在」的 TextDisplay。
  * <p>
- * 我们真的 new 一个 {@link Display.TextDisplay}，但<b>永不加入世界</b>：
- * 这样白拿了 id / uuid / 该类型的默认同步数据表，完全不需要 Unsafe 分配或
- * defineSynchedData 注入。真正的落点靠「骑乘」实现。
+ * 直接向世界申请实体 id，不为每条文本构造完整的 Minecraft 实体。
  */
 public final class VirtualTextDisplay {
 
@@ -28,9 +26,8 @@ public final class VirtualTextDisplay {
     public final UUID uuid;
 
     public VirtualTextDisplay(ServerLevel level) {
-        Display.TextDisplay entity = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
-        this.id = entity.getId();
-        this.uuid = entity.getUUID();
+        this.id = EntityAccessor.entityCounter().incrementAndGet();
+        this.uuid = UUID.randomUUID();
     }
 
     /**
@@ -45,7 +42,7 @@ public final class VirtualTextDisplay {
             int textOpacity
     ) {
         List<SynchedEntityData.DataValue<?>> values = new ArrayList<>(7);
-        values.add(SynchedEntityData.DataValue.create(TextDisplayAccessor.text(), text));
+        values.add(SynchedEntityData.DataValue.create(TextDisplayAccessor.text(), DisplaySource.copyText(text)));
         values.add(SynchedEntityData.DataValue.create(TextDisplayAccessor.styleFlags(), flags));
         values.add(SynchedEntityData.DataValue.create(TextDisplayAccessor.backgroundColor(), background));
         values.add(SynchedEntityData.DataValue.create(

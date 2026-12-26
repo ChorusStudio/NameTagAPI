@@ -1,12 +1,13 @@
 package com.perry.nametagapi.impl;
 
 import com.perry.nametagapi.NameTagConfig;
-import com.perry.nametagapi.api.NameTag;
-import com.perry.nametagapi.api.NameTagDisplay;
-import com.perry.nametagapi.api.SeeThroughStatus;
-import net.minecraft.network.chat.Component;
+import com.perry.nametagapi.api.*;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import net.minecraft.network.protocol.BundlerInfo;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -17,38 +18,32 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
-/**
- * 一个被观察者身上的全部 nametag 状态。
- * <p>
- * 线程模型：除了 {@link #visible}（并发 map、值是绝不原地修改的数组，供出站包 hook 无锁读取）
- * 之外，其它字段都只在服务端线程读写。
- */
+/** 每个宿主一个 holder。只有发布给出站包 hook 的乘客快照允许跨线程读取。 */
 public final class NameTagHolder {
     private static final int[] EMPTY = new int[0];
-
-    /** 刷新间隔的缓存时长（tick）：期间不会重复调用用户的 updateIntervalTicks()。 */
     private static final int INTERVAL_CACHE_TICKS = 20;
+    private static final Comparator<NameTagSlot.View> BY_PRIORITY =
+            (a, b) -> Integer.compare(b.priority, a.priority);
 
     private final Entity observee;
-    private final LinkedHashMap<Identifier, NameTagLine> lines = new LinkedHashMap<>();
-
-    /** display id -> 行：{@link #markLineHidden} 要按 display id 反查，不能每 tick 线性扫。 */
-    private final Map<Integer, NameTagLine> linesByDisplayId = new HashMap<>();
-
-    private final Set<ServerPlayer> observers = new LinkedHashSet<>();
-
-    /**
-     * player uuid -> 该玩家当前可见的假实体 id（有序，整体替换，绝不原地改）。
-     * <p>
-     * 用并发 map 而不是「volatile + 写时复制」：出站包 hook 读它无锁，而写端每个玩家只动自己那一项，
-     * 于是发布是 O(1) —— 更重要的是能做到「先把新值放进去、再发包」（顺序要求见
-     * {@link #removeLine}），写时复制只能整表复制，做不到按玩家先发布。
-     */
-    private final Map<UUID, int[]> visible = new ConcurrentHashMap<>();
-
-    /** 观察者集合变动过（或首次），需要重算每行的刷新间隔。 */
+    private final LinkedHashMap<Identifier, NameTagSlot> slots = new LinkedHashMap<>();
+    private NameTagSlot[] orderedSlots;
+    private final Map<UUID, Viewer> viewers = new LinkedHashMap<>();
+    private final Set<ServerPlayer> observers = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<UUID, Mount> published = new ConcurrentHashMap<>();
+    // 观察者串行同步，发包前已拷贝列表。只为整个宿主保留一块可重用的工作区。
+    private final ArrayList<Packet<? super ClientGamePacketListener>> outgoing = new ArrayList<>();
+    private int peakPackets;
+    private int quietTicks;
+    private FollowMode followMode = FollowMode.AUTO;
+    private VirtualTextDisplay anchor;
+    private int anchorUsers;
+    private boolean suspended;
     private boolean intervalsDirty = true;
     private int intervalRefreshAt;
+
+    /** 载具和乘客数组一起发布，切换跟随方式时不能让两边同时认领这些 id。 */
+    private record Mount(ServerPlayer player, int vehicle, int[] ids, int[] direct) {}
 
     public NameTagHolder(Entity observee) {
         this.observee = observee;
@@ -59,17 +54,12 @@ public final class NameTagHolder {
     }
 
     public boolean isEmpty() {
-        return this.lines.isEmpty();
+        return this.slots.isEmpty();
     }
 
-    /**
-     * identifier → nametag 的有序快照（attach 顺序）。
-     * <p>
-     * 返回的是拷贝，遍历时对该实体 attach / detach 都是安全的。
-     */
     public LinkedHashMap<Identifier, NameTag> nametags() {
-        LinkedHashMap<Identifier, NameTag> result = new LinkedHashMap<>(this.lines.size());
-        this.lines.forEach((id, line) -> result.put(id, line.nametag()));
+        LinkedHashMap<Identifier, NameTag> result = LinkedHashMap.newLinkedHashMap(this.slots.size());
+        this.slots.forEach((id, slot) -> result.put(id, slot.tag));
         return result;
     }
 
@@ -77,407 +67,440 @@ public final class NameTagHolder {
         return Collections.unmodifiableSet(this.observers);
     }
 
-    /** 供出站包 hook 使用：纯读，可能发生在任意线程。 */
+    /** 只读，含坐标跟随的成员，不含锚点。 */
     public int[] visibleIds(ServerPlayer player) {
-        return this.visible.getOrDefault(player.getUUID(), EMPTY);
+        Mount mount = this.published.get(player.getUUID());
+        return mount == null || mount.player() != player ? EMPTY : mount.ids();
     }
 
-    // ------------------------------------------------------------------ 行管理
+    int[] passengersFor(ServerPlayer player, int vehicle) {
+        Mount mount = this.published.get(player.getUUID());
+        return mount == null || mount.player() != player || mount.vehicle() != vehicle ? EMPTY : mount.direct();
+    }
 
-    void addLine(NameTag nametag, Identifier id, ServerLevel level) {
-        NameTagLine existing = this.lines.get(id);
-        if (existing != null) {
-            // 同一个 identifier 重复 attach = 原地替换：假实体（id/uuid）保持不变，只换实现并
-            // 作废逐玩家缓存，下一次 tick 自然把新内容整份重发。传的还是同一个实例则完全无操作
-            // —— 那种「就地改 MutableComponent」的刷新走 NameTags#invalidate。
-            if (existing.nametag() != nametag) {
-                existing.replace(nametag);
-                this.intervalsDirty = true;
-            }
-            return;
+    void addLine(NameTag tag, Identifier id, ServerLevel level) {
+        NameTagSlot existing = this.slots.get(id);
+        if (existing == null) {
+            this.slots.put(id, new NameTagSlot(id, tag, level));
+            this.orderedSlots = null;
+        } else if (existing.tag != tag) {
+            existing.replace(tag, level);
         }
-        // level 用调用方当场给的那个、不缓存：实体跨维度后这里必须拿到新世界
-        NameTagLine line = new NameTagLine(nametag, new VirtualTextDisplay(level));
-        this.lines.put(id, line);
-        this.linesByDisplayId.put(line.display().id, line);
-        this.intervalsDirty = true;
-        NameTagRegistry.registerFakeId(line.display().id);
     }
 
     void removeLine(Identifier id) {
-        NameTagLine target = this.lines.remove(id);
-        if (target == null) {
-            return;
-        }
-        this.linesByDisplayId.remove(target.display().id);
-        NameTagRegistry.unregisterFakeId(target.display().id);
-
-        for (ServerPlayer player : this.observers) {
-            int[] current = this.visibleIds(player);
-            if (!contains(current, target.display().id)) {
-                continue;
+        NameTagSlot slot = this.slots.remove(id);
+        if (slot == null) return;
+        this.orderedSlots = null;
+        for (Viewer viewer : this.viewers.values()) {
+            NameTagSlot.View view = viewer.views.remove(slot);
+            if (view == null) continue;
+            // 旧 API 要求 detach 立即生效。直接用上次已发的布局，不重入其它标签的回调。
+            if (viewer.ranked.remove(view) && viewer.ids.length != 0) {
+                var packets = new ArrayList<Packet<? super ClientGamePacketListener>>();
+                viewer.commit(viewer.position, viewer.flatten(), packets);
+                NameTagPackets.send(viewer.player, packets);
             }
-            int[] remaining = removeId(current, target.display().id);
-            // 顺序不能反：connection.send 会同步走出站 hook，而 hook 会读 visibleIds。
-            // 先把「这个玩家已经看不到它了」发布出去，hook 才会把我们自己的 SetPassengers
-            // 认成幂等；否则它会把这个刚摘掉的假实体当成「本玩家可见的」又追加回乘客表。
-            // 发布之后：修正乘客表 → 删实体，客户端不会出现「乘客数组指向已删除 id」的中间态。
-            this.visible.put(player.getUUID(), remaining);
-            player.connection.send(NameTagPackets.setPassengers(
-                    this.observee.getId(), this.passengerIds(remaining)));
-            target.forget(player);
-            player.connection.send(NameTagPackets.removeEntities(target.display().id));
+            view.close();
         }
+        slot.close();
     }
 
-    // ------------------------------------------------------------------ 观察者
+    void setFollowMode(FollowMode mode) {
+        this.followMode = mode;
+    }
+
+    FollowMode followMode() {
+        return this.followMode;
+    }
+
+    private VirtualTextDisplay anchor() {
+        if (this.anchor == null) {
+            this.anchor = new VirtualTextDisplay((ServerLevel) this.observee.level());
+            NameTagRegistry.registerFakeId(this.anchor.id);
+        }
+        return this.anchor;
+    }
+
+    private void releaseAnchor() {
+        if (--this.anchorUsers == 0) {
+            NameTagRegistry.unregisterFakeId(this.anchor.id);
+            this.anchor = null;
+        }
+    }
 
     void addObserver(ServerPlayer player) {
+        if (this.suspended) return;
+        Viewer current = this.viewers.get(player.getUUID());
+        if (current != null && current.player == player) return;
+        if (current != null) this.forgetPlayer(current.player);
         this.observers.add(player);
+        this.viewers.put(player.getUUID(), new Viewer(player));
         this.intervalsDirty = true;
     }
 
-    /** 对应 ServerEntity#removePairing（HEAD）：客户端此刻还认识被观察者，先撤掉假实体。 */
     void removeObserver(ServerPlayer player) {
-        if (!this.observers.remove(player)) {
-            return;
-        }
-        this.intervalsDirty = true;
-        // 先撤销可见性、再发包：和 removeLine 同样的顺序要求
-        int[] ids = this.visible.remove(player.getUUID());
-        if (ids != null && ids.length > 0) {
-            player.connection.send(NameTagPackets.removeEntities(ids));
-        }
-        for (NameTagLine line : this.lines.values()) {
-            line.forget(player);
-        }
+        Viewer viewer = this.viewerFor(player);
+        if (viewer == null) return;
+        viewer.evict(false);
+        this.forgetPlayer(player);
     }
 
-    /**
-     * 一次性补齐观察者：nametag 往往是「实体已经在被追踪之后」才挂上去的，那时
-     * addPairing 早就过去了。集合由调用方从原版自己的追踪表里取
-     * （见 {@code NameTagRegistry#trackedPlayers}），所以旁观者、广播范围百分比、
-     * 视距、区块追踪视图这些规则都不需要在这里复刻。
-     */
+    private Viewer viewerFor(ServerPlayer player) {
+        Viewer viewer = this.viewers.get(player.getUUID());
+        return viewer != null && viewer.player == player ? viewer : null;
+    }
+
     void syncObserversFrom(Collection<ServerPlayer> tracked) {
-        this.observers.addAll(tracked);
-        this.intervalsDirty = true;
+        for (ServerPlayer player : tracked) this.addObserver(player);
     }
 
-    /** 玩家断开连接：无条件清掉所有痕迹（不发包，连接已经没了）。 */
+    void replaceObservers(Set<ServerPlayer> tracked) {
+        if (!tracked.containsAll(this.observers)) {
+            for (ServerPlayer player : List.copyOf(this.observers)) {
+                if (!tracked.contains(player)) this.removeObserver(player);
+            }
+        }
+        this.syncObserversFrom(tracked);
+    }
+
     void forgetPlayer(ServerPlayer player) {
-        this.observers.remove(player);
+        Viewer viewer = this.viewerFor(player);
+        if (viewer == null) return;
+        this.viewers.remove(player.getUUID());
+        this.releaseViewer(viewer);
+    }
+
+    private void releaseViewer(Viewer viewer) {
+        this.observers.remove(viewer.player);
+        this.published.remove(viewer.player.getUUID());
+        viewer.close();
+        if (this.viewers.isEmpty()) this.releaseBuffer();
         this.intervalsDirty = true;
-        for (NameTagLine line : this.lines.values()) {
-            line.forget(player);
-        }
-        // 连接已经没了，不需要发包：直接把这条可见性记录摘掉
-        this.visible.remove(player.getUUID());
     }
 
-    /** 自愈：把这条被观察者的乘客表重新下发一次。 */
+    private void releaseBuffer() {
+        this.outgoing.clear();
+        this.outgoing.trimToSize();
+        this.peakPackets = 0;
+        this.quietTicks = 0;
+    }
+
     public void resendPassengers(ServerPlayer player) {
-        if (!this.observers.contains(player)) {
-            return;
+        Viewer viewer = this.viewerFor(player);
+        if (viewer != null && viewer.ids.length != 0) {
+            viewer.tree.resend(player, viewer.mountPacket(viewer.position, viewer.direct));
         }
-        player.connection.send(NameTagPackets.setPassengers(
-                this.observee.getId(), this.passengerIds(this.visibleIds(player))));
     }
-
-    // ------------------------------------------------------------------ tick
 
     public void tick(int tick) {
-        // 间隔只在「观察者集合变了」或每隔 INTERVAL_CACHE_TICKS 重算，避免每 tick
-        // 对每条行 × 每个观察者调用一次用户的 updateIntervalTicks()。
-        boolean recomputeIntervals = this.intervalsDirty || tick >= this.intervalRefreshAt;
-        if (recomputeIntervals) {
+        if (this.viewers.isEmpty()) return;
+        boolean recompute = this.intervalsDirty || tick >= this.intervalRefreshAt;
+        if (recompute) {
             this.intervalsDirty = false;
             this.intervalRefreshAt = tick + INTERVAL_CACHE_TICKS;
         }
-
-        for (ServerPlayer player : this.observers) {
-            if (!this.isValid(player)) {
+        boolean position = FollowStrategy.usePosition(this.observee, this.followMode);
+        Vec3 base = position ? FollowStrategy.anchorPosition(this.observee) : null;
+        ClientboundBundlePacket previous = null;
+        ClientboundBundlePacket alternate = null;
+        int peak = 0;
+        for (var iterator = this.viewers.values().iterator(); iterator.hasNext();) {
+            Viewer viewer = iterator.next();
+            if (!this.valid(viewer.player)) {
+                // 跨世界或旧实例已移除：旧客户端世界已经失效，不能继续保留其订阅。
+                iterator.remove();
+                this.releaseViewer(viewer);
                 continue;
             }
-            // 一趟走完：可见性 / 优先级（都是用户代码）对每个观察者每 tick 只求值一次，
-            // 内容刷新与数据同步共用这份结果。分成两趟会把它们各调两遍。
-            List<RankedLine> visible = this.rankVisibleLines(player);
-
-            for (RankedLine ranked : visible) {
-                NameTagLine line = ranked.line();
-                NameTagLine.PlayerState state = line.state(player);
-                if (recomputeIntervals) {
-                    line.recomputeRefreshInterval(state, player);
+            try {
+                viewer.sync(tick, recompute, base, false, this.outgoing);
+                int size = this.outgoing.size();
+                if (size == 0) continue;
+                peak = Math.max(peak, size);
+                if (size > 1 && size <= BundlerInfo.BUNDLE_SIZE_LIMIT && this.viewers.size() > 1) {
+                    var sent = NameTagPackets.sendShared(viewer.player, this.outgoing, previous, alternate);
+                    if (sent != previous) {
+                        alternate = previous;
+                        previous = sent;
+                    }
+                } else {
+                    NameTagPackets.send(viewer.player, this.outgoing);
                 }
-                // 看不到的行根本不在 visible 里，所以这里天然只刷新「他真的看得到」的行：
-                // 既省掉用户代码，也避免实现的副作用波及看不到这条 nametag 的玩家。
-                // 再次可见时会走 markHidden 留下的 component == null 路径重算一次。
-                if (line.isRefreshDue(state, tick)) {
-                    line.refresh(state, this.observee, player);
-                }
+            } finally {
+                this.outgoing.clear();
             }
-
-            List<Packet<? super ClientGamePacketListener>> packets = this.buildSync(player, visible);
-            if (!packets.isEmpty()) {
-                player.connection.send(NameTagPackets.bundle(packets));
-            }
+        }
+        // 低负载持续一秒才回收，避免间歇动画每次都要扩容。最后一名观察者离开时立即回收。
+        if (this.peakPackets > 512 && peak < this.peakPackets / 4) {
+            if (++this.quietTicks >= 20) this.releaseBuffer();
+        } else {
+            this.quietTicks = 0;
+            this.peakPackets = Math.max(peak, this.peakPackets);
         }
     }
 
-    /**
-     * 该玩家可见的行，按优先级降序（数值越大越靠近头部）。
-     * <p>
-     * {@code isVisible} / {@code priority} 都是用户代码，所以每个观察者每 tick 只求值一次，
-     * 刷新与同步共用这份结果。
-     */
-    private List<RankedLine> rankVisibleLines(ServerPlayer player) {
-        List<RankedLine> visible = new ArrayList<>(this.lines.size());
-        for (Map.Entry<Identifier, NameTagLine> entry : this.lines.entrySet()) {
-            NameTagLine line = entry.getValue();
-            if (this.canSee(line, player)) {
-                // identifier 一起带上：displaysFor 要用它当 map 的 key
-                visible.add(new RankedLine(entry.getKey(), line, line.nametag().priority(player)));
-            }
-        }
-        // List.sort 是稳定排序，所以同优先级保持 attach 顺序（先挂的在下面）
-        visible.sort((a, b) -> Integer.compare(b.priority(), a.priority()));
-        return visible;
-    }
-
-    // ------------------------------------------------------------------ 同步
-
-    /** 供 ServerEntity#sendPairingData 的 Consumer 使用：和实体自己的 spawn 包同一个 bundle。 */
+    /** 小组跟随原版首包一起发送。大组留到 tick，避免超过原版 bundle 的上限。 */
     @SuppressWarnings("unchecked")
     public void sendInitial(ServerPlayer player, Consumer<Packet<ClientGamePacketListener>> out) {
-        // 走 addObserver 而不是直接 add：它会置 intervalsDirty。
+        if (!this.valid(player)) return;
         this.addObserver(player);
-        List<RankedLine> visible = this.rankVisibleLines(player);
-        for (RankedLine ranked : visible) {
-            // 新观察者的刷新间隔立刻算出来，而不是以默认值 1 撑到下一次批量重算
-            NameTagLine line = ranked.line();
-            line.recomputeRefreshInterval(line.state(player), player);
-        }
-        for (Packet<? super ClientGamePacketListener> packet : this.buildSync(player, visible)) {
-            out.accept((Packet<ClientGamePacketListener>) packet);
-        }
+        Viewer viewer = this.viewerFor(player);
+        Vec3 base = FollowStrategy.usePosition(this.observee, this.followMode)
+                ? FollowStrategy.anchorPosition(this.observee) : null;
+        var packets = new ArrayList<Packet<? super ClientGamePacketListener>>();
+        viewer.sync(0, true, base, true, packets);
+        for (var packet : packets) out.accept((Packet<ClientGamePacketListener>) packet);
     }
 
-    // ------------------------------------------------------------------ 查询
+    private boolean valid(ServerPlayer player) {
+        return !this.suspended && !this.observee.isRemoved() && !player.isRemoved()
+                && this.observee.level() == player.level();
+    }
 
-    /**
-     * 该观察者当前能看到的 nametag 假实体：identifier → {@link NameTagDisplay}，
-     * 按渲染顺序（<b>自下而上</b>，也就是 map 的遍历顺序）排列。
-     * <p>
-     * 只在服务端线程调用。与 tick 那一趟相互独立：这里会<b>实时求值</b>
-     * {@code isVisible} / {@code priority} / {@code lineHeight} / {@code textOpacity}
-     * 这些用户代码。
-     * <p>
-     * 和 {@link #visibleIds} 一样，只有该玩家确实在观察这个被观察者、且被观察者仍然有效
-     * （未移除、同维度）时才有结果，否则返回空 map。
-     * <p>
-     * value 里的 {@code entityId} / {@code uuid} 只是「服务端已经/即将给这个观察者下发」的假实体
-     * 身份信息：真正的 {@link net.minecraft.world.entity.Display.TextDisplay} 由客户端收到
-     * AddEntity 包后自行创建，服务端世界里从来没有过这个实体（服务端 {@code level.getEntity(id)}
-     * 必然是 {@code null}）。本 mod 纯服务端，不提供任何客户端侧的查询。
-     */
+    private boolean canSee(NameTagSlot slot, ServerPlayer player) {
+        return (NameTagConfig.SHOW_SELF_NAMETAG || this.observee != player)
+                && slot.tag.isVisible(this.observee, player);
+    }
+
+    private static double height(NameTagSlot slot, ServerPlayer player) {
+        return Math.max(NameTagConfig.MIN_LINE_HEIGHT, slot.tag.lineHeight(player));
+    }
+
+    /** 文本保持旧 API 的实时求值语义；组合取首个已下发的成员。 */
     public LinkedHashMap<Identifier, NameTagDisplay> displaysFor(ServerPlayer player) {
-        if (!this.observers.contains(player) || !this.isValid(player)) {
-            return LinkedHashMap.newLinkedHashMap(0);
+        LinkedHashMap<Identifier, NameTagDisplay> result = new LinkedHashMap<>();
+        Viewer viewer = this.viewerFor(player);
+        if (viewer == null || !this.valid(player)) return result;
+        record Ranked(NameTagSlot slot, int priority) {}
+        List<Ranked> ranked = new ArrayList<>();
+        for (NameTagSlot slot : this.slots.values()) {
+            if (this.canSee(slot, player)) ranked.add(new Ranked(slot, slot.tag.priority(player)));
         }
-        List<Wanted> wanted = this.wantedLines(player, this.rankVisibleLines(player));
-        LinkedHashMap<Identifier, NameTagDisplay> displays = LinkedHashMap.newLinkedHashMap(wanted.size());
-        for (Wanted want : wanted) {
-            NameTagLine line = want.line();
-            displays.put(want.id(), new NameTagDisplay(
-                    line.nametag(), line.display().id, line.display().uuid, want.lift()));
-        }
-        return displays;
-    }
-
-    /**
-     * 该观察者可见的行 + 逐行算好的同步数据（抬升量 / 样式 / 背景 / 不透明度）。
-     * <p>
-     * {@code visible} 由调用方传入：tick / sendInitial 已经算过一遍，不在这里重算，
-     * 否则 isVisible / priority 会被每个观察者每 tick 多求值一次。
-     */
-    private List<Wanted> wantedLines(ServerPlayer player, List<RankedLine> visible) {
-        // 自下而上累加抬升量：每条 lineHeight 决定它上面那条被顶多高
-        List<Wanted> wanted = new ArrayList<>(visible.size());
+        ranked.sort(Comparator.comparingInt(Ranked::priority).reversed());
         double lift = NameTagConfig.VANILLA_NAMETAG_GAP;
-        for (RankedLine ranked : visible) {
-            NameTagLine line = ranked.line();
-            wanted.add(new Wanted(ranked.id(), line, (float) lift, this.flagsFor(line, player),
-                    this.backgroundFor(line, player), line.nametag().textOpacity(player)));
-            lift += Math.max(NameTagConfig.MIN_LINE_HEIGHT, line.nametag().lineHeight(player));
-        }
-        return wanted;
-    }
-
-    /** {@code visible} 由调用方（tick / sendInitial）算好，避免重复求值 isVisible / priority。 */
-    private List<Packet<? super ClientGamePacketListener>> buildSync(ServerPlayer player, List<RankedLine> visible) {
-        UUID uuid = player.getUUID();
-        int[] before = this.visible.getOrDefault(uuid, EMPTY);
-
-        List<Wanted> wanted = this.wantedLines(player, visible);
-
-        int[] after = new int[wanted.size()];
-        for (int i = 0; i < wanted.size(); i++) {
-            after[i] = wanted.get(i).line().display().id;
-        }
-        boolean setChanged = !Arrays.equals(before, after);
-
-        List<Packet<? super ClientGamePacketListener>> packets = new ArrayList<>();
-        if (setChanged) {
-            // 顺序很重要：载具（被观察者）必须已经存在于客户端，乘客包才不会被丢弃。
-            Vec3 at = this.observee.position();
-            for (Wanted want : wanted) {
-                if (!contains(before, want.line().display().id)) {
-                    packets.add(NameTagPackets.addDisplay(
-                            want.line().display().id, want.line().display().uuid, at));
-                }
+        for (Ranked item : ranked) {
+            NameTagSlot slot = item.slot();
+            if (slot.tag instanceof DisplayTag) {
+                var view = viewer.views.get(slot);
+                if (view == null || view.size() == 0 || Float.isNaN(view.lift)) continue;
+                result.put(slot.id, view.representative());
+            } else {
+                result.put(slot.id, slot.textSnapshot((float) lift));
             }
+            lift += height(slot, player);
         }
-
-        for (Wanted want : wanted) {
-            NameTagLine line = want.line();
-            NameTagLine.PlayerState lineState = line.state(player);
-            Component text = line.componentOrRefresh(lineState, this.observee, player);
-            NameTagLine.SentState sent = new NameTagLine.SentState(
-                    line.revision(lineState), want.lift(), want.flags(), want.background(), want.textOpacity);
-            if (sent.equals(line.lastSent(lineState))) {
-                continue;
-            }
-            packets.add(line.display().dataPacket(text, want.lift(), want.flags(), want.background(), want.textOpacity));
-            line.markSent(lineState, sent);
-        }
-
-        if (setChanged) {
-            for (int id : before) {
-                if (!contains(after, id)) {
-                    packets.add(NameTagPackets.removeEntities(id));
-                    // 客户端把这个假实体删了，它那份同步数据也一起没了。必须清掉
-                    // 「已发送状态」，否则它下次再可见时 state.equals(lastSent) 仍然成立
-                    // （静态文本 revision 不变）→ 跳过 SetEntityData →
-                    // 客户端挂着一个「刚 AddEntity、还是默认空文本」的 display。
-                    this.markLineHidden(id, player);
-                }
-            }
-            packets.add(NameTagPackets.setPassengers(this.observee.getId(), this.passengerIds(after)));
-            this.visible.put(uuid, after);
-        }
-
-        return packets;
-    }
-
-    /** 乘客数组 = 真实乘客（在前）+ 本玩家可见的假实体（在后，只 append）。 */
-    private int[] passengerIds(int[] fakeIds) {
-        List<Entity> real = this.observee.getPassengers();
-        if (real.isEmpty()) {
-            return fakeIds;
-        }
-        int[] result = new int[real.size() + fakeIds.length];
-        for (int i = 0; i < real.size(); i++) {
-            result[i] = real.get(i).getId();
-        }
-        System.arraycopy(fakeIds, 0, result, real.size(), fakeIds.length);
         return result;
     }
 
-    private boolean canSee(NameTagLine line, ServerPlayer player) {
-        if (!NameTagConfig.SHOW_SELF_NAMETAG && player == this.observee) {
-            return false;
-        }
-        return line.nametag().isVisible(this.observee, player);
+    public LinkedHashMap<Identifier, List<DisplayMember>> displayGroupsFor(ServerPlayer player) {
+        LinkedHashMap<Identifier, List<DisplayMember>> result = new LinkedHashMap<>();
+        Viewer viewer = this.viewerFor(player);
+        if (viewer == null || !this.valid(player) || viewer.ids.length == 0) return result;
+        for (var view : viewer.ranked) result.put(view.slot().id, view.snapshot());
+        return result;
     }
 
-    private byte flagsFor(NameTagLine line, ServerPlayer player) {
-        SeeThroughStatus status = line.nametag().seeThroughStatus(player);
-        boolean seeThrough = switch (status) {
-            case ALWAYS -> true;
-            case NEVER -> false;
-            case VANILLA -> !this.observee.isShiftKeyDown();
-        };
-        return VirtualTextDisplay.styleFlags(seeThrough);
-    }
-
-    private int backgroundFor(NameTagLine line, ServerPlayer player) {
-        return VirtualTextDisplay.backgroundOrDefault(line.nametag().backgroundColor(player));
-    }
-
-    private boolean isValid(ServerPlayer player) {
-        return !this.observee.isRemoved() && this.observee.level() == player.level();
-    }
-
-    /** 找出 display id 对应的行，标记它对这个玩家已隐藏（丢内容缓存 + 丢已发送状态）。 */
-    private void markLineHidden(int displayId, ServerPlayer player) {
-        NameTagLine line = this.linesByDisplayId.get(displayId);
-        if (line != null) {
-            line.markHidden(player);
-        }
-    }
-
-    /** 强制重发所有行的同步数据（见 NameTags#invalidate）。 */
     void invalidateAll() {
-        for (NameTagLine line : this.lines.values()) {
-            line.invalidate();
+        this.invalidate(null);
+    }
+
+    void invalidate(Identifier id) {
+        long request = DisplaySource.nextRefresh();
+        if (id == null) {
+            for (NameTagSlot slot : this.slots.values()) this.invalidateSlot(slot, request);
+        } else {
+            NameTagSlot slot = this.slots.get(id);
+            if (slot != null) this.invalidateSlot(slot, request);
         }
     }
 
-    /** 被观察者要消失、或 {@code NameTags#clear} 时调用：把所有假实体撤掉。 */
+    private void invalidateSlot(NameTagSlot slot, long request) {
+        slot.invalidate(request);
+        for (Viewer viewer : this.viewers.values()) {
+            var view = viewer.views.get(slot);
+            if (view != null) view.invalidate(request);
+        }
+    }
+
     void evictAll() {
-        if (this.lines.isEmpty()) {
-            return;
-        }
-        int[] ids = new int[this.lines.size()];
-        int index = 0;
-        for (NameTagLine line : this.lines.values()) {
-            ids[index++] = line.display().id;
-        }
-        // 只留真实乘客。顺序：先把「谁都看不到假实体了」发布出去，再发 SetPassengers 把假实体
-        // 从乘客表里摘掉，最后才删实体。反过来的话客户端会留着「指向已删除 id」的乘客项，而
-        // holder 之后就被摘掉了，出站 hook 再也修不了它（见 PassengerMerger#merge 的兜底）。
-        int[] real = this.passengerIds(EMPTY);
-        this.visible.clear();
-        for (ServerPlayer player : this.observers) {
-            player.connection.send(NameTagPackets.setPassengers(this.observee.getId(), real));
-            player.connection.send(NameTagPackets.removeEntities(ids));
-        }
+        for (Viewer viewer : this.viewers.values()) viewer.evict(!this.observee.isRemoved());
     }
 
-    /** 释放假实体 id 并清空行。 */
+    /** 玩家在等待重生。只保留槽定义和跟随策略，不再持有观察者、网络身份和模板订阅。 */
+    void suspend() {
+        if (this.suspended) return;
+        this.suspended = true;
+        this.evictAll();
+        this.releaseResources();
+    }
+
     void releaseFakeIds() {
-        for (NameTagLine line : this.lines.values()) {
-            NameTagRegistry.unregisterFakeId(line.display().id);
+        this.releaseResources();
+        this.slots.clear();
+    }
+
+    private void releaseResources() {
+        this.orderedSlots = null;
+        this.releaseBuffer();
+        this.published.clear();
+        for (Viewer viewer : this.viewers.values()) viewer.close();
+        this.viewers.clear();
+        this.observers.clear();
+        for (NameTagSlot slot : this.slots.values()) slot.close();
+        if (this.anchor != null) {
+            NameTagRegistry.unregisterFakeId(this.anchor.id);
+            this.anchor = null;
         }
-        this.lines.clear();
-        this.linesByDisplayId.clear();
+        this.anchorUsers = 0;
     }
 
-    private record Wanted(Identifier id, NameTagLine line, float lift, byte flags, int background,
-                          byte textOpacity) {
-    }
+    private final class Viewer {
+        final ServerPlayer player;
+        final Map<NameTagSlot, NameTagSlot.View> views = new IdentityHashMap<>();
+        final List<NameTagSlot.View> ranked = new ArrayList<>();
+        final PassengerTree tree = new PassengerTree();
+        int[] ids = EMPTY;
+        int[] direct = EMPTY;
+        boolean position;
+        Vec3 lastPosition;
 
-    /** 排序用的临时载体：把 priority 物化，避免比较器反复调用用户代码。 */
-    private record RankedLine(Identifier id, NameTagLine line, int priority) {
-    }
+        Viewer(ServerPlayer player) {
+            this.player = player;
+        }
 
-    private static boolean contains(int[] ids, int id) {
-        for (int value : ids) {
-            if (value == id) {
-                return true;
+        void sync(int tick, boolean recompute, Vec3 base, boolean initial, List<Packet<? super ClientGamePacketListener>> packets) {
+            this.ranked.clear();
+            boolean changed = false;
+            int count = 0;
+            if (orderedSlots == null) orderedSlots = slots.values().toArray(NameTagSlot[]::new);
+            for (NameTagSlot slot : orderedSlots) {
+                if (!canSee(slot, this.player)) {
+                    var hidden = this.views.remove(slot);
+                    if (hidden != null) {
+                        hidden.close();
+                        changed = true;
+                    }
+                    continue;
+                }
+                var view = this.views.computeIfAbsent(slot, s -> s.new View());
+                changed |= view.update(observee, this.player, tick, recompute);
+                if (view.size() > 0) {
+                    this.ranked.add(view);
+                    count += view.size();
+                }
+            }
+            // 原版 sendPairingData 不提供已有包数。给宿主和其他 mod 留出半个 bundle。
+            if (initial && count > BundlerInfo.BUNDLE_SIZE_LIMIT / 4 && this.ids.length == 0) return;
+            this.ranked.sort(BY_PRIORITY);
+            boolean anchored = base != null && count != 0;
+            if (anchored) {
+                VirtualTextDisplay root = anchor();
+                if (!this.position) {
+                    packets.add(NameTagPackets.addAnchor(root.id, root.uuid, base));
+                } else if (!base.equals(this.lastPosition)) {
+                    packets.add(NameTagPackets.moveAnchor(root.id, base));
+                }
+            }
+            this.lastPosition = base;
+            double lift = NameTagConfig.VANILLA_NAMETAG_GAP;
+            for (int i = 0; i < this.ranked.size(); i++) {
+                var view = this.ranked.get(i);
+                changed |= view.index != i;
+                view.index = i;
+                view.sync(packets, observee, this.player, (float) lift);
+                lift += height(view.slot(), this.player);
+            }
+            if (changed || count != this.ids.length || anchored != this.position) {
+                this.commit(anchored, changed || count != this.ids.length ? this.flatten() : this.ids, packets);
             }
         }
-        return false;
-    }
 
-    private static int[] removeId(int[] ids, int id) {
-        int[] result = new int[ids.length - 1];
-        int index = 0;
-        for (int value : ids) {
-            if (value != id) {
-                result[index++] = value;
+        int[] flatten() {
+            int size = 0;
+            for (var view : this.ranked) size += view.size();
+            if (size == 0) return EMPTY;
+            int[] next = new int[size];
+            int offset = 0;
+            for (var view : this.ranked) offset = view.writeIds(next, offset);
+            return next;
+        }
+
+        Packet<? super ClientGamePacketListener> mountPacket(boolean anchored, int[] members) {
+            if (anchored) return NameTagPackets.setPassengers(anchor.id, members);
+            List<Entity> real = observee.getPassengers();
+            if (real.isEmpty()) return NameTagPackets.setPassengers(observee.getId(), members);
+            int[] all = new int[real.size() + members.length];
+            for (int i = 0; i < real.size(); i++) all[i] = real.get(i).getId();
+            System.arraycopy(members, 0, all, real.size(), members.length);
+            return NameTagPackets.setPassengers(observee.getId(), all);
+        }
+
+        /** 先发布新快照，再改乘客表，最后批量删除失效成员。切换锚点无需重生组件。 */
+        void commit(boolean anchored, int[] next, List<Packet<? super ClientGamePacketListener>> packets) {
+            anchored &= next.length != 0;
+            if (this.position == anchored && Arrays.equals(this.ids, next)) return;
+            IntArrayList removed = new IntArrayList();
+            if (this.ids.length > 0 && next.length == 0) {
+                removed.addElements(0, this.ids);
+            } else if (this.ids.length > 0 && next != this.ids) {
+                IntOpenHashSet keep = new IntOpenHashSet(next);
+                for (int old : this.ids) {
+                    if (!keep.contains(old)) removed.add(old);
+                }
+                // 同一批成员只调整渲染顺序时，变换已由 sync 更新，避免整组重新骑乘。
+                if (removed.isEmpty() && next.length == this.ids.length && this.position == anchored) {
+                    this.ids = next;
+                    published.put(this.player.getUUID(),
+                            new Mount(this.player, anchored ? anchor.id : observee.getId(), next, this.direct));
+                    return;
+                }
+            }
+            int[] roots = next == this.ids ? this.direct : this.tree.rebuild(observee, next, packets, removed);
+            if (next.length == 0) {
+                published.remove(this.player.getUUID());
+            } else {
+                int vehicle = anchored ? anchor.id : observee.getId();
+                published.put(this.player.getUUID(), new Mount(this.player, vehicle, next, roots));
+            }
+            if (this.ids.length > 0 && (anchored != this.position || next.length == 0)) {
+                packets.add(this.mountPacket(this.position, EMPTY));
+            }
+            if (next.length != 0 && (this.position != anchored || !Arrays.equals(this.direct, roots))) {
+                packets.add(this.mountPacket(anchored, roots));
+            }
+            if (!this.position && anchored) anchorUsers++;
+            if (this.position && !anchored) {
+                removed.add(anchor.id);
+                releaseAnchor();
+            }
+            if (!removed.isEmpty()) packets.add(NameTagPackets.removeEntities(removed.toIntArray()));
+            this.ids = next;
+            this.direct = roots;
+            this.position = anchored;
+        }
+
+        void evict(boolean resetMount) {
+            if (this.ids.length == 0) return;
+            published.remove(this.player.getUUID());
+            IntArrayList removed = new IntArrayList(this.ids);
+            this.tree.collectIds(removed);
+            if (this.position) removed.add(anchor.id);
+            var remove = NameTagPackets.removeEntities(removed.toIntArray());
+            this.ids = EMPTY;
+            if (resetMount && !this.position) {
+                NameTagPackets.send(this.player, List.of(this.mountPacket(false, EMPTY), remove));
+            } else {
+                this.player.connection.send(remove);
             }
         }
-        return result;
+
+        void close() {
+            if (this.position) releaseAnchor();
+            this.tree.close();
+            for (var view : this.views.values()) view.close();
+            this.views.clear();
+            this.ranked.clear();
+        }
     }
 }

@@ -7,8 +7,12 @@
     "ChunkMapAccessor",
     "ClientboundEntityEventPacketAccessor",
     "DisplayAccessor",
+    "DisplayMixin",
+    "EntityAccessor",
     "PacketSendMixin",
     "ServerEntityMixin",
+    "ServerLevelMixin",
+    "SynchedEntityDataAccessor",
     "TextDisplayAccessor",
     "TrackedEntityAccessor"
   ],

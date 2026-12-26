@@ -3,7 +3,7 @@
   "id": "nametagapi",
   "version": "${version}",
   "name": "NameTagAPI",
-  "description": "A lightweight server-side API for custom nametags rendered as fake TextDisplay passengers.",
+  "description": "A server-side API for attaching text and groups of virtual text, item and block displays to entities.",
   "authors": [],
   "contact": {},
   "license": "MIT",
@@ -13,13 +13,14 @@
       "com.perry.nametagapi.NameTagAPI"
     ]
   },
+  "accessWidener": "nametagapi.accesswidener",
   "mixins": [
     "nametagapi.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "fabric-api": "*",
-    "minecraft": "~${minecraft_version}",
-    "java": ">=21"
+    "java": ">=21",
+    "minecraft": "~${minecraft_version}"
   }
 }
