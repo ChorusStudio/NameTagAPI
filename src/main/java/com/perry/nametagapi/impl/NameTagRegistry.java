@@ -2,233 +2,401 @@ package com.perry.nametagapi.impl;
 
 import com.perry.nametagapi.NameTagAPI;
 import com.perry.nametagapi.NameTagConfig;
-import com.perry.nametagapi.api.NameTag;
-import com.perry.nametagapi.api.NameTagDisplay;
-import com.perry.nametagapi.mixin.ChunkMapAccessor;
-import com.perry.nametagapi.mixin.TrackedEntityAccessor;
+import com.perry.nametagapi.api.*;
+import com.perry.nametagapi.mixin.EntityAccessor;
+import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.minecraft.network.protocol.Packet;
-import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.world.entity.Display;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.network.ServerPlayerConnection;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.entity.EntityInLevelCallback;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
+import java.lang.ref.WeakReference;
 
 /** 全局状态与生命周期。 */
 public final class NameTagRegistry {
     private static final Map<Integer, NameTagHolder> HOLDERS = new ConcurrentHashMap<>();
 
-    /**
-     * 我们自己造的假实体 id。
-     * <p>
-     * 出站包 hook 可能在非服务端线程执行，所以用并发集合：读无锁，写 O(1)。
-     * 之前的「volatile + 写时复制」在批量 attach/detach 时是 O(n²)。
-     * 查询频率本身很低 —— 只有原版真的发 SetPassengers 时才会被查到。
-     */
     private static final Set<Integer> FAKE_IDS = ConcurrentHashMap.newKeySet();
+    private static final List<NameTagHolder> ROUND = new ArrayList<>();
+    private static final Deque<Cleanup> RETRY = new ArrayDeque<>();
+    private static boolean settling;
+    private static boolean evaluating;
 
-    private NameTagRegistry() {
+    private NameTagRegistry() {}
+
+    private static NameTagHolder find(Entity host) {
+        NameTagHolder holder = HOLDERS.get(registryId(host));
+        return holder != null && holder.host == host ? holder : null;
     }
 
-    // ------------------------------------------------------------------ 公开 API
+    private static void checkMutation(Entity host) {
+        checkThread(serverLevel(host));
+        if (settling) throw new IllegalStateException("Cannot change tags or play effects during settlement");
+    }
 
-    /**
-     * 给实体挂一条 nametag。
-     * <p>
-     * 必须在服务端线程调用。如果实体已经处于「已移除」状态（被 discard，<b>或者所在区块
-     * 已被卸载</b> —— 两者都会走 {@code Entity#setRemoved}），这里会直接忽略并打一条
-     * debug 日志，而不是抛异常：调用方此时往往还持有实体引用、以为它还活着。
-     * <p>
-     * {@code id} 是这条 nametag 在该实体上的标识：同一个 id 再次 attach 视为「同一条」，
-     * 会在原来的行上原地替换实现（假实体 id/uuid 保持不变）。
-     */
-    public static void attach(Entity observee, NameTag nametag, Identifier id) {
-        Objects.requireNonNull(observee, "observee");
-        Objects.requireNonNull(nametag, "nametag");
+    public static void attach(Entity host, Identifier id, Tag tag) {
+        checkMutation(host);
         Objects.requireNonNull(id, "id");
-        ServerLevel level = serverLevel(observee);
-        checkThread(level);
-        if (observee.isRemoved()) {
-            // 实体已经进了移除队列（discard，或区块卸载时的 UNLOADED_TO_CHUNK）：
-            // 此刻挂上去只会活到下一次 tick 清理就被整锅丢掉。忽略 + 留一条 debug 痕。
-            NameTagAPI.LOGGER.debug("忽略了针对已移除/已卸载实体的 nametag attach: {} #{}",
-                    observee.getType(), observee.getId());
+        Objects.requireNonNull(tag, "tag");
+        if (tag instanceof TextTag && tag instanceof DisplayTag) {
+            throw new IllegalArgumentException("Tag implements both TextTag and DisplayTag");
+        }
+        if (removed(host)) {
+            NameTagAPI.LOGGER.debug("Ignoring tag {} for removed host #{}", id, host.getId());
             return;
         }
-        NameTagHolder holder = HOLDERS.computeIfAbsent(
-                observee.getId(), _ -> new NameTagHolder(observee));
-        holder.addLine(nametag, id, level);
-        // 标签往往挂得比「玩家开始追踪这个实体」晚，这里用原版自己的追踪表补一次。
-        holder.syncObserversFrom(trackedPlayers(observee));
+        NameTagHolder holder = getOrCreate(host);
+        boolean first = holder.slots.isEmpty();
+        holder.attach(id, tag);
+        if (first) holder.syncObserversFrom(trackedPlayers(host));
     }
 
-    public static void detach(Entity observee, Identifier id) {
-        Objects.requireNonNull(observee, "observee");
+    public static void detach(Entity host, Identifier id) {
+        checkMutation(host);
         Objects.requireNonNull(id, "id");
-        checkServerThread(observee);
-        NameTagHolder holder = HOLDERS.get(observee.getId());
-        if (holder == null) {
-            return;
-        }
-        holder.removeLine(id);
-        if (holder.isEmpty()) {
-            HOLDERS.remove(observee.getId(), holder);
-        }
+        NameTagHolder holder = find(host);
+        if (holder == null) return;
+        holder.detach(id);
+        if (holder.disposable()) release(holder);
     }
 
-    public static void clear(Entity observee) {
-        Objects.requireNonNull(observee, "observee");
-        checkServerThread(observee);
-        NameTagHolder holder = HOLDERS.get(observee.getId());
-        if (holder == null) {
-            return;
-        }
-        holder.evictAll();
-        holder.releaseFakeIds();
-        HOLDERS.remove(observee.getId(), holder);
+    public static void clear(Entity host) {
+        checkMutation(host);
+        NameTagHolder holder = find(host);
+        if (holder == null) return;
+        for (var id : List.copyOf(holder.slots.keySet())) holder.detach(id);
+        if (holder.disposable()) release(holder);
     }
 
-    /** 强制重发该实体身上所有 nametag（用于就地修改 Component 的实现）。 */
-    public static void invalidate(Entity observee) {
-        Objects.requireNonNull(observee, "observee");
-        checkServerThread(observee);
-        NameTagHolder holder = HOLDERS.get(observee.getId());
-        if (holder != null) {
-            holder.invalidateAll();
-        }
+    public static void setFollowMode(Entity host, FollowMode mode) {
+        checkMutation(host);
+        Objects.requireNonNull(mode, "mode");
+        NameTagHolder holder = find(host);
+        if (holder != null && !holder.slots.isEmpty()) holder.followMode = mode;
     }
 
-    /**
-     * 玩家重生时的交接：vanilla 会 {@code new ServerPlayer(...)}，entity id 变了，
-     * 旧实例上的 holder 会被当作已移除清掉，标签就凭空消失了。这里把旧实例的
-     * NameTag 连同它的 identifier 原样搬到新实例上。
-     * <p>
-     * 由 {@code ServerPlayerEvents.AFTER_RESPAWN} 触发。只处理「重生」，不处理重连
-     * —— 重连开启的是新会话，标签不跨会话保留。
-     */
+    public static void invalidateTag(Entity host, Identifier id) {
+        checkThread(serverLevel(host));
+        Objects.requireNonNull(id, "id");
+        if (evaluating) throw new IllegalStateException("Cannot invalidate tags from a tag callback");
+        NameTagHolder holder = find(host);
+        if (holder == null) return;
+        NameTagSlot slot = holder.slots.get(id);
+        if (slot != null && !(slot.tag instanceof DisplayGroup)) slot.refresh = true;
+    }
+
+    public static void invalidateTemplate(Display template) {
+        checkThread(serverLevel(template));
+        if (evaluating) throw new IllegalStateException("Cannot invalidate templates from a tag callback");
+        DisplaySource.invalidate(template);
+    }
+
+    public static Map<Identifier, Tag> tags(Entity host) {
+        checkThread(serverLevel(host));
+        NameTagHolder holder = find(host);
+        return holder == null ? Map.of() : holder.tags();
+    }
+
+    public static Map<Identifier, List<DisplayMember>> visible(Entity host, ServerPlayer viewer) {
+        checkThread(serverLevel(host));
+        Objects.requireNonNull(viewer, "viewer");
+        NameTagHolder holder = find(host);
+        return holder == null ? Map.of() : holder.visible(viewer);
+    }
+
+    public static boolean playTotemEffect(Entity host, ServerPlayer viewer, Identifier id, String key) {
+        checkMutation(host);
+        Objects.requireNonNull(viewer, "viewer");
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(key, "key");
+        NameTagHolder holder = find(host);
+        return holder != null && holder.playTotemEffect(viewer, id, key);
+    }
+
+    /** 重生时玩家对象变了，但 26.4.1 的 PlayerList.respawn 会复用原 entity id。 */
     public static void carryOver(ServerPlayer oldPlayer, ServerPlayer newPlayer) {
-        NameTagHolder previous = HOLDERS.get(oldPlayer.getId());
-        if (previous == null || previous.isEmpty()) {
+        transfer(oldPlayer, newPlayer);
+    }
+
+    /** addDuringTeleport 忽略添加失败，Fabric 仍可能为未注册的新实例发出跨维度事件。 */
+    public static void afterLevelChange(Entity previous, Entity current) {
+        if (registered(current)) {
+            transfer(previous, current);
+        } else {
+            onRejectedSpawn(current);
+            // 旧实例已移除，连同龙部件一起由 tick 正常清理。
+        }
+    }
+
+    private static boolean registered(Entity entity) {
+        return ((EntityAccessor) entity).nametagapi$levelCallback() != EntityInLevelCallback.NULL;
+    }
+
+    public static void onRejectedSpawn(Entity entity) {
+        // 不能误删重复提交的已注册实例，也不能把尚未进入可见区块的实体当作失败。
+        if (entity instanceof ServerPlayer || registered(entity)) return;
+        release(find(entity));
+        if (entity instanceof EnderDragon dragon) {
+            for (var part : dragon.getSubEntities()) release(find(part));
+        }
+    }
+
+    /** 普通实体跨维度会创建新实例。保留槽位和策略，在新世界重新获取观察者和虚拟实体。 */
+    public static void transfer(Entity previousEntity, Entity currentEntity) {
+        // 龙部件由本体构造，自己没有跨维度事件。即使本体没有标签也要迁移各部件。
+        if (previousEntity instanceof EnderDragon oldDragon && currentEntity instanceof EnderDragon newDragon) {
+            EnderDragonPart[] before = oldDragon.getSubEntities();
+            EnderDragonPart[] after = newDragon.getSubEntities();
+            for (int i = 0; i < Math.min(before.length, after.length); i++) {
+                transfer(before[i], after[i]);
+            }
+        }
+        NameTagHolder previous = find(previousEntity);
+        if (previous == null) return;
+        if (previousEntity == currentEntity) {
+            previous.replaceObservers(trackedPlayers(currentEntity));
             return;
         }
-        // nametags() 返回的是快照，遍历时往另一个 player 上挂是安全的
-        for (Map.Entry<Identifier, NameTag> entry : previous.nametags().entrySet()) {
-            attach(newPlayer, entry.getValue(), entry.getKey());
+        var tags = previous.tags();
+        release(previous);
+        if (tags.isEmpty() || removed(currentEntity)) return;
+        NameTagHolder target = getOrCreate(currentEntity);
+        if (target.slots.isEmpty()) target.followMode = previous.followMode;
+        tags.forEach((id, tag) -> {
+            if (!target.slots.containsKey(id)) target.attach(id, tag);
+        });
+        target.syncObserversFrom(trackedPlayers(currentEntity));
+    }
+
+    // seenBy 在原版发送前已经包含观察者。跟踪正在执行的配对，失败时仅保留弱引用。
+    private static Pairing active;
+    private static final List<FailedPair> FAILED = new ArrayList<>();
+
+    private record FailedPair(WeakReference<Entity> host, WeakReference<ServerPlayer> player) {}
+
+    private static final class Pairing {
+        final Entity host;
+        final ServerPlayer player;
+        final Pairing parent = active;
+        boolean sent;
+        boolean cancelled;
+
+        Pairing(Entity host, ServerPlayer player) {
+            this.host = host;
+            this.player = player;
         }
     }
 
-    /** 当前挂着的 nametag：identifier → NameTag，按 attach 顺序（快照）。 */
-    public static LinkedHashMap<Identifier, NameTag> of(Entity observee) {
-        Objects.requireNonNull(observee, "observee");
-        // 和 displays 一样：读的也只在服务端线程维护的内部结构
-        checkServerThread(observee);
-        NameTagHolder holder = HOLDERS.get(observee.getId());
-        return holder == null ? LinkedHashMap.newLinkedHashMap(0) : holder.nametags();
+    public static void pair(Entity host, ServerPlayer player, Runnable vanilla) {
+        cancelPairing(host, player);
+        Pairing candidate = new Pairing(host, player);
+        active = candidate;
+        boolean completed = false;
+        try {
+            vanilla.run();
+            completed = candidate.sent;
+        } finally {
+            active = candidate.parent;
+            if (!candidate.cancelled) {
+                if (completed) onStartTracking(host, player);
+                else FAILED.add(new FailedPair(new WeakReference<>(host), new WeakReference<>(player)));
+            }
+        }
     }
 
-    public static NameTagHolder ofHolder(Entity observee) {
-        return holderFor(observee.getId());
+    public static void pairingSent(Entity host, ServerPlayer player) {
+        if (active != null && active.host == host && active.player == player) active.sent = true;
     }
 
-    /**
-     * 某个观察者当前看到的 nametag 假实体：identifier → {@link NameTagDisplay}，
-     * 按渲染顺序（自下而上，也就是 map 的遍历顺序）排列。
-     * <p>
-     * 详见 {@link NameTagHolder#displaysFor}：必须在服务端线程调用，且会实时求值
-     * isVisible / priority / lineHeight 等用户代码。
-     */
-    public static LinkedHashMap<Identifier, NameTagDisplay> displays(Entity observee, ServerPlayer observer) {
-        Objects.requireNonNull(observee, "observee");
-        Objects.requireNonNull(observer, "observer");
-        checkServerThread(observee);
-        NameTagHolder holder = HOLDERS.get(observee.getId());
-        return holder == null ? LinkedHashMap.newLinkedHashMap(0) : holder.displaysFor(observer);
+    private static void cancelPairing(Entity host, ServerPlayer player) {
+        for (Pairing p = active; p != null; p = p.parent) {
+            if (p.host == host && p.player == player) p.cancelled = true;
+        }
+        if (!FAILED.isEmpty()) FAILED.removeIf(p -> p.host.get() == host && p.player.get() == player);
     }
 
-    // ------------------------------------------------------------------ 供 mixin 调用
+    static boolean pairingBlocked(Entity host, ServerPlayer player) {
+        if (host instanceof EnderDragonPart part) host = part.parentMob;
+        for (Pairing p = active; p != null; p = p.parent) {
+            if (p.host == host && p.player == player && !p.cancelled) return true;
+        }
+        for (int i = 0; i < FAILED.size(); i++) {
+            FailedPair p = FAILED.get(i);
+            if (p.host.get() == host && p.player.get() == player) return true;
+        }
+        return false;
+    }
 
-    public static void onStartTracking(Entity observee, ServerPlayer player) {
-        NameTagHolder holder = HOLDERS.get(observee.getId());
+    public static void onStartTracking(Entity host, ServerPlayer player) {
+        NameTagHolder holder = find(host);
+        if (holder != null) holder.addObserver(player);
+    }
+
+    public static void onStopTracking(Entity host, ServerPlayer player) {
+        cancelPairing(host, player);
+        NameTagHolder holder = find(host);
         if (holder != null) {
-            holder.addObserver(player);
+            holder.removeObserver(player, true);
+            if (holder.disposable()) release(holder);
         }
     }
 
-    public static void onStopTracking(Entity observee, ServerPlayer player) {
-        NameTagHolder holder = HOLDERS.get(observee.getId());
-        if (holder != null) {
-            holder.removeObserver(player);
-        }
-    }
-
-    /** 在 ServerEntity#sendPairingData 的 TAIL 调用：把初始包塞进原版同一个 bundle。 */
-    public static void onPairingData(Entity observee, ServerPlayer player,
-                                     Consumer<Packet<ClientGamePacketListener>> out) {
-        NameTagHolder holder = HOLDERS.get(observee.getId());
-        if (holder != null) {
-            holder.sendInitial(player, out);
-        }
-    }
-
-    /** 出站包 hook。可能非服务端线程 —— 这里只做纯读。 */
     public static Packet<?> rewrite(ServerPlayer player, Packet<?> packet) {
         return PassengerMerger.rewrite(player, packet);
     }
 
-    // ------------------------------------------------------------------ 周期任务
+    private record Cleanup(ServerGamePacketListenerImpl connection, ServerLevel level, int[] ids) {}
+
+    static void deferCleanup(ServerGamePacketListenerImpl connection, ServerLevel level, int[] ids) {
+        RETRY.addLast(new Cleanup(connection, level, ids));
+    }
+
+    static void cleanup(ServerGamePacketListenerImpl connection, ServerLevel level, int[] ids) {
+        try {
+            connection.send(NameTagPackets.removeEntities(ids));
+        } catch (RuntimeException | Error failure) {
+            deferCleanup(connection, level, ids);
+            throw failure;
+        }
+    }
 
     public static void tick(MinecraftServer server) {
-        int tick = server.getTickCount();
+        tick(server, server.getTickCount());
+    }
 
-        for (NameTagHolder holder : HOLDERS.values()) {
-            Entity observee = holder.observee();
-            // 区块卸载时 PersistentEntitySectionManager#unloadEntity 会调
-            // setRemoved(UNLOADED_TO_CHUNK)，而 isRemoved() 就是 removalReason != null，
-            // 所以这一条同时覆盖「discard」和「区块卸载」，不会泄漏 holder。
-            if (observee.isRemoved()) {
-                holder.evictAll();
-                holder.releaseFakeIds();
-                HOLDERS.remove(observee.getId(), holder);
-                continue;
+    /** 唯一结算路径。测试可以显式推进逻辑 tick，生产服使用原版 tick。 */
+    public static void tick(MinecraftServer server, int tick) {
+        if (!server.isSameThread() || settling) throw new IllegalStateException("Invalid NameTag tick");
+        settling = true;
+        try {
+            while (!RETRY.isEmpty()) {
+                Cleanup job = RETRY.removeFirst();
+                if (job.connection.player.level() == job.level) cleanup(job.connection, job.level, job.ids);
             }
-            holder.tick(tick);
-        }
-
-        if (NameTagConfig.REASSERT_INTERVAL_TICKS > 0
-                && tick % NameTagConfig.REASSERT_INTERVAL_TICKS == 0) {
+            if (!FAILED.isEmpty()) FAILED.removeIf(p -> p.host.get() == null || p.player.get() == null);
+            TrackingCache tracking = null;
             for (NameTagHolder holder : HOLDERS.values()) {
-                for (ServerPlayer player : holder.observers()) {
-                    if (holder.visibleIds(player).length > 0) {
-                        holder.resendPassengers(player);
-                    }
+                Entity host = holder.host;
+                if (removed(host)) {
+                    if (!holder.slots.isEmpty() && waitingForRespawn(server, host)) holder.suspend(true);
+                    else release(holder);
+                    continue;
                 }
+                if (FollowStrategy.needsObserverSync(host)) {
+                    if (tracking == null) tracking = new TrackingCache();
+                    holder.replaceObservers(trackedPlayers(host, tracking));
+                }
+                ROUND.add(holder);
+                holder.collect();
             }
+            evaluating = true;
+            for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).prepare(tick);
+            evaluating = false;
+            DisplaySource.captureAll();
+            int interval = NameTagConfig.REASSERT_INTERVAL_TICKS;
+            boolean reassert = interval > 0 && tick % interval == 0;
+            for (int i = 0; i < ROUND.size(); i++) {
+                NameTagHolder holder = ROUND.get(i);
+                holder.dispatch(reassert);
+                if (holder.disposable()) release(holder);
+            }
+        } catch (RuntimeException | Error cause) {
+            // 已采集的差分不能跨轮重放。继续运行前先撤销所有提交，再清场并从完整基线重建。
+            for (NameTagHolder holder : HOLDERS.values()) holder.invalidateAll();
+            throw cause;
+        } finally {
+            evaluating = false;
+            settling = false;
+            for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).finish();
+            ROUND.clear();
+            DisplaySource.finishRound();
         }
     }
 
     public static void onDisconnect(ServerPlayer player) {
+        for (Pairing p = active; p != null; p = p.parent) if (p.player == player) p.cancelled = true;
+        FAILED.removeIf(p -> p.player.get() == player);
+        RETRY.removeIf(job -> job.connection.player == player);
         for (NameTagHolder holder : HOLDERS.values()) {
-            // 连接已经没了：走 removeObserver 既会尝试发包，又会在「玩家不在 observers
-            // 但 visible / sent 里还留着记录」的情况下提前 return，留下垃圾。
-            holder.forgetPlayer(player);
+            holder.removeObserver(player, false);
+            if (holder.disposable()) release(holder);
         }
+        release(find(player));
     }
 
     public static void clearAll() {
-        for (NameTagHolder holder : HOLDERS.values()) {
-            holder.releaseFakeIds();
-        }
+        for (NameTagHolder holder : HOLDERS.values()) holder.suspend(false);
         HOLDERS.clear();
         FAKE_IDS.clear();
+        FAILED.clear();
+        RETRY.clear();
+        DisplaySource.clear();
     }
 
-    // ------------------------------------------------------------------ 内部
+    private static boolean removed(Entity entity) {
+        return entity.isRemoved() || entity instanceof EnderDragonPart part && part.parentMob.isRemoved();
+    }
+
+    /**
+     * 玩家死亡 20 tick 后会被移出世界，第一次进入末地返回传送门时也会先移除再播放字幕。
+     * 两种情况下都要等客户端请求重生，当前会话仍由 PlayerList 持有。
+     */
+    private static boolean waitingForRespawn(MinecraftServer server, Entity entity) {
+        if (!(entity instanceof ServerPlayer player)) return false;
+        Entity.RemovalReason reason = player.getRemovalReason();
+        return (reason == Entity.RemovalReason.KILLED
+                || (reason == Entity.RemovalReason.CHANGED_DIMENSION && player.wonGame))
+                && server.getPlayerList().getPlayer(player.getUUID()) == player;
+    }
+
+    private static int registryId(Entity entity) {
+        // PlayerList.respawn 先共享连接并执行 restoreFrom（包含 Fabric COPY_FROM 回调），
+        // 再把旧 id 分给新玩家。回调里 attach 不能把构造器分配的临时 id 留在表里。
+        if (entity instanceof ServerPlayer player && player.connection != null && !player.isRemoved()) {
+            ServerPlayer original = player.connection.player;
+            if (original != null && original != player && original.isRemoved()
+                    && original.getUUID().equals(player.getUUID())) {
+                return original.getId();
+            }
+        }
+        return entity.getId();
+    }
+
+    private static void release(NameTagHolder holder) {
+        if (holder == null) return;
+        holder.suspend(true);
+        HOLDERS.remove(registryId(holder.host), holder);
+    }
+
+    private static NameTagHolder getOrCreate(Entity entity) {
+        int id = registryId(entity);
+        NameTagHolder previous = HOLDERS.get(id);
+        if (previous != null) {
+            if (previous.host == entity) {
+                return previous;
+            }
+            // 其他 mod 可能在 AFTER_RESPAWN 之前就给新玩家调用 attach。只在同一会话中迁移。
+            if (previous.host instanceof ServerPlayer oldPlayer && entity instanceof ServerPlayer newPlayer
+                    && oldPlayer.connection != null && oldPlayer.connection == newPlayer.connection) {
+                carryOver(oldPlayer, newPlayer);
+            } else if (removed(previous.host)) {
+                release(previous);
+            } else {
+                throw new IllegalStateException("不同的活动实体使用了同一 entity id: " + id);
+            }
+        }
+        return HOLDERS.computeIfAbsent(id, _ -> new NameTagHolder(entity));
+    }
 
     static NameTagHolder holderFor(int entityId) {
         return HOLDERS.get(entityId);
@@ -247,33 +415,57 @@ public final class NameTagRegistry {
     }
 
     /**
-     * 直接问原版「谁正在追踪这个实体」。
-     * <p>
-     * 走 {@code ChunkMap.entityMap -> TrackedEntity.seenBy}，也就是原版自己的追踪表，
-     * 所以旁观者、{@code entity-broadcast-range-percentage}、玩家视距、区块追踪视图
-     * 这些规则全部自动一致 —— 自己算距离一定会和原版跑偏。
+     * 通过 Fabric 查询实体的追踪者。龙部件跟随本体，只有追踪范围为零的实体
+     * （例如 Marker）才按区块查询。普通实体没有追踪者时不能扩大可见范围。
      */
     public static Set<ServerPlayer> trackedPlayers(Entity observee) {
-        if (!(observee.level() instanceof ServerLevel level)) {
-            return Set.of();
-        }
-        ChunkMap chunkMap = level.getChunkSource().chunkMap;
-        Object tracked = ((ChunkMapAccessor) chunkMap).nametagapi$entityMap().get(observee.getId());
-        if (tracked == null) {
-            return Set.of();
-        }
-        Set<ServerPlayer> players = new HashSet<>();
-        for (ServerPlayerConnection connection : ((TrackedEntityAccessor) tracked).nametagapi$seenBy()) {
-            players.add(connection.getPlayer());
-        }
-        return players;
+        return trackedPlayers(observee, null);
     }
 
-    /** 写入口统一做线程校验；客户端实体上本来就没有 holder，直接放过。 */
-    private static void checkServerThread(Entity entity) {
-        if (entity.level() instanceof ServerLevel level) {
-            checkThread(level);
+    private record TrackedChunk(ServerLevel level, ChunkPos pos) {}
+
+    // replaceObservers 会立即消费集合，不会保存引用。一个 tick 内复用筛选工作区，
+    // 仍逐宿主调用 broadcastToPlayer，不把某个 Marker 的可见性套给同区块的其它宿主。
+    private static final class TrackingCache {
+        final Map<TrackedChunk, Collection<ServerPlayer>> chunks = new HashMap<>();
+        final Set<ServerPlayer> players = Collections.newSetFromMap(new IdentityHashMap<>());
+    }
+
+    private static Set<ServerPlayer> playerSet(TrackingCache cache, int size) {
+        if (cache == null) return Collections.newSetFromMap(new IdentityHashMap<>(size));
+        cache.players.clear();
+        return cache.players;
+    }
+
+    private static Set<ServerPlayer> trackedPlayers(Entity observee, TrackingCache cache) {
+        if (!(observee.level() instanceof ServerLevel level) || removed(observee)) {
+            return Set.of();
         }
+        if (observee instanceof EnderDragonPart part) {
+            return trackedPlayers(part.parentMob, cache);
+        }
+        if (observee.getType().clientTrackingRange() == 0) {
+            if (level.getEntity(observee.getId()) != observee) {
+                return Set.of();
+            }
+            Collection<ServerPlayer> tracking = cache == null
+                    ? PlayerLookup.tracking(level, observee.chunkPosition())
+                    : cache.chunks.computeIfAbsent(new TrackedChunk(level, observee.chunkPosition()),
+                            chunk -> PlayerLookup.tracking(chunk.level(), chunk.pos()));
+            if (tracking.isEmpty()) {
+                return Set.of();
+            }
+            Set<ServerPlayer> players = playerSet(cache, tracking.size());
+            for (ServerPlayer player : tracking) {
+                if (observee.broadcastToPlayer(player)) {
+                    players.add(player);
+                }
+            }
+            return players;
+        }
+        // Fabric 只承诺返回 Collection。保留原有 Set 签名，已有集合无需再次复制。
+        Collection<ServerPlayer> tracking = PlayerLookup.tracking(observee);
+        return tracking instanceof Set<ServerPlayer> players ? players : Set.copyOf(tracking);
     }
 
     private static ServerLevel serverLevel(Entity entity) {

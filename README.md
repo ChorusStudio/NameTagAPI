@@ -1,0 +1,198 @@
+# NameTagAPI 2.0.0
+
+给 Minecraft 实体挂上逐玩家文字或原生 Display 组合。仅支持 Fabric 独立服务端，客户端无需安装本模组。下游只依赖 `com.perry.nametagapi.api` 包。在宿主所属的服务端线程调用 API、查询快照和修改模板。
+
+## 接入
+
+本分支面向 Minecraft 26.4.1 和 Java 25。服务端安装匹配版本的 Fabric Loader、Fabric API 和 NameTagAPI。开发时可在本仓库执行 `./gradlew publishToMavenLocal`，再在使用 Fabric Loom 的下游项目中声明本地依赖。Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。
+
+```kotlin
+repositories { mavenLocal() }
+
+dependencies {
+    minecraft("com.mojang:minecraft:26.4.1")
+    implementation("net.fabricmc:fabric-loader:0.20.1")
+    implementation("net.fabricmc.fabric-api:fabric-api:0.170.0+26.4.1")
+    implementation("com.perry:NameTagAPI:2.0.0+26.4.1")
+}
+```
+
+在服务端模组的 `fabric.mod.json` 的 `depends` 中加入 `"nametagapi": ">=2.0.0 <3.0.0"`。旧调用者需要先限制在 1.x。升级或回退时，同步切换依赖和下游模组。
+
+<details>
+<summary>1.21.11 移植版的目标配置（Java 21）</summary>
+
+此配置要求从对应的 1.21.11 移植源码发布本地制品，不能直接使用本分支的 26.4.1 JAR。下游使用 Fabric Loom Remap 和 Mojang 映射，保留传递访问加宽以调用 Display 的 setter。示例中的实体常量类改为 `EntityType`。
+
+```kotlin
+repositories { mavenLocal() }
+
+dependencies {
+    minecraft("com.mojang:minecraft:1.21.11")
+    mappings(loom.officialMojangMappings())
+    modImplementation("net.fabricmc:fabric-loader:0.20.1")
+    modImplementation("net.fabricmc.fabric-api:fabric-api:0.141.7+1.21.11")
+    modImplementation("com.perry:NameTagAPI:2.0.0+1.21.11")
+}
+```
+
+</details>
+
+## 挂载文字
+
+每个宿主上的一个 `Identifier` 对应一个槽。使用自己的命名空间。以下 Java 示例中 `host` 是已经成功入世的服务端 `Entity`。
+
+```java
+var id = Identifier.fromNamespaceAndPath("example", "badge");
+NameTags.attach(host, id, Component.literal("商人"));
+```
+
+同 ID 再次挂载会替换定义，保留原来的排列位置。要根据观察者显示不同内容，可传入明确类型的 `TextTag`。
+
+```java
+TextTag titleForViewer = (entity, viewer) ->
+        Component.literal(viewer.isSpectator() ? "商人（旁观）" : "商人");
+NameTags.attach(host, id, titleForViewer);
+```
+
+回调默认对所有追踪宿主的其他玩家生效。队伍、隐身、权限等条件由业务在 `isVisible` 中判断。下例用 Kotlin 每 5 tick 更新一次名字，每 tick 检查隐身和潜行状态。
+
+```kotlin
+val name = object : TextTag {
+    override fun content(host: Entity, viewer: ServerPlayer): Component = host.displayName
+    override fun isVisible(host: Entity, viewer: ServerPlayer) = !host.isInvisibleTo(viewer)
+    override fun seeThroughStatus(viewer: ServerPlayer) = SeeThroughStatus.VANILLA
+    override fun updateIntervalTicks(viewer: ServerPlayer) = 5
+}
+NameTags.attach(player, Identifier.fromNamespaceAndPath("example", "name"), name)
+```
+
+## 组合 Display
+
+调用方维护模板，无需把模板加入世界。若使用已入世的模板，原版继续独立管理它。先挂单个模板，再把文字和物品放进同一槽。
+
+```java
+var title = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, host.level());
+title.setText(Component.literal("商人"));
+title.setBillboardConstraints(Display.BillboardConstraints.CENTER);
+NameTags.attach(host, id, title);
+
+var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, host.level());
+icon.setItemStack(new ItemStack(Items.EMERALD));
+icon.setItemTransform(ItemDisplayContext.GUI);
+icon.setBillboardConstraints(Display.BillboardConstraints.CENTER);
+icon.setTransformation(new Transformation(
+        new Vector3f(-0.65F, 0.12F, 0), null, new Vector3f(0.25F), null));
+
+var badge = DisplayGroup.builder()
+        .part("title", title)
+        .part("icon", icon)
+        .visibleWhen((entity, viewer) -> !entity.isInvisibleTo(viewer))
+        .height(0.40)
+        .priority(10)
+        .build();
+NameTags.attach(host, id, badge);
+```
+
+- 高优先级的槽靠近宿主，同优先级按挂载顺序排列。上例两个成员共享 0.30 格抬升量，下一槽从 0.70 格起算。每个非空槽至少留 0.05 格，默认 0.275 格。空组不占高度，空文字仍占一行。
+- 文字槽和单个 Display 的成员 key 为 `"main"`。组内 key 非空白、区分大小写、不能重复。持续可见的同一槽内，保持内容类别、成员 key 和实体类型可以保留虚拟身份。切换文字槽和原生 TextDisplay 会重建身份。
+- `NameTags.attach(host, id, List.of(title, icon))` 复制列表，按模板 UUID 字符串生成 key。模板要重复使用或替换后保持 key 时，用 builder 指定。
+- 仅接收条件不同可用固定组的 `visibleWhen`，共享成员和模板订阅。不同玩家需要不同组合时，改用 `DisplayTag` 并尽量复用已创建的模板和列表。
+
+```java
+var full = badge.parts();
+var compact = List.of(full.getFirst());
+DisplayTag personalized = new DisplayTag() {
+    @Override
+    public boolean isVisible(Entity host, ServerPlayer viewer) {
+        return badge.isVisible(host, viewer);
+    }
+
+    @Override
+    public List<DisplayPart> parts(Entity host, ServerPlayer viewer) {
+        return viewer.isSpectator() ? compact : full;
+    }
+
+    @Override
+    public int updateIntervalTicks(ServerPlayer viewer) {
+        return 10;
+    }
+};
+NameTags.attach(host, id, personalized);
+```
+
+`parts()` 只返回成员，上例显式保留可见性，采用默认优先级和行高。成员一旦选中，模板更新无需等待下一次选择。
+
+## 更新、查询与回收
+
+配对只登记追踪关系，首次显示和后续修改统一在服务端 tick 末结算。玩家可能先看到宿主。标签回调只读，允许查询快照，禁止修改任何宿主的标签、刷新、播放效果或写模板。回调抛出普通异常或返回非法结果时，该槽本轮对该玩家隐藏，下一轮重新判断。
+
+`updateIntervalTicks` 控制内容或成员的求值，默认 1，正数按服务器 tick 取模。0 表示只在初显、恢复、替换或主动刷新时求值。间隔设置的变化最多延迟 20 tick 生效。固定文字间隔为 0。可见性、布局和文字样式逐轮判断。
+
+| 场景 | 调用 |
+|---|---|
+| 正常修改模板 | `title.setText(Component.literal("珠宝商"))` 等触发原版通知的 setter 自动同步 |
+| 原地修改模板文字、物品栈数量或变换向量 | `NameTags.invalidateTemplate(title)` 通知所有活跃绑定 |
+| 原地修改文字槽的文字或请求动态组重新选择成员 | `NameTags.invalidateTag(host, id)`，固定组无操作 |
+| 查询当前定义 | `NameTags.tags(host)` 按挂载顺序返回只读快照，保留定义引用 |
+| 查询上次完整提交的成员 | `NameTags.visible(host, viewer)` 按布局和组内顺序返回只读快照，首发前或失去追踪时为空 |
+| 结束业务 | `NameTags.detach(host, id)` 立即摘除定义，网络撤下合并到下次结算 |
+
+刷新请求会合并。出站回调中的新请求留到下一轮。对于 `ShowEntity` 的内嵌名称、`ShowItem` 和物品组件内部共享对象，应构造新值并替换外层。修改旧对象再刷新可能影响已交给网络层的包。
+
+播放图腾效果前，由业务检查玩家的当前权限。例如以下代码假定目标仍为上面的 `badge` 槽。效果只发给已提交的成员。目标缺失、槽被摘除或同 ID 重建时返回 false，不补播。请在结算外调用。
+
+```java
+if (!host.isInvisibleTo(viewer)) {
+    NameTags.playTotemEffect(host, viewer, id, "title");
+}
+```
+
+虚拟 ID 与模板 ID 不同。不要跨隐藏、重生或跨维度缓存身份。尚未提交的挂载或摘除不会改变 `visible` 的上次提交结果。枚举成本随可见成员数量增长。
+
+预挂载后若自行放弃生成，应主动摘除自己的槽。重生和跨维度迁移定义，原模板仍引用原世界。临时世界关闭前，应摘除槽或换用新世界的模板并释放旧引用。宿主销毁、区块卸载或玩家断线后需要重新挂载。
+
+## 从 1.x 或 Display 开发版升级
+
+2.0 需要重新编译调用者。旧快照依赖应换成匹配目标 Minecraft 的 2.0 制品。
+
+| 旧用法 | 2.0 |
+|---|---|
+| `NameTag`、`NameTag.simple(text)` | 文字回调实现 `TextTag`，固定文字直接传 `Component`，混合定义表使用 `Tag` |
+| `attach(host, tag, id)` | `attach(host, id, tag)` |
+| `DisplayTag.builder()` | `DisplayGroup.builder()` |
+| `of`、`displays`、`displayGroups`、`ofHolder` | 使用 `tags` 和 `visible`，移除自行驱动同步及查询未生成身份的逻辑 |
+| `invalidate` | 按用途选 `invalidateTag` 或 `invalidateTemplate`，批量操作遍历自有 ID |
+| `clear`、`setFollowMode` | 按 ID 摘除自己的槽，跟随由框架自动选择 |
+| 自行构造图腾事件包 | `playTotemEffect` 指向自己的槽和成员 |
+
+## 游戏内预览
+
+用有管理员命令权限的玩家在空地上平视前方，输入 `/nametagapi demo`。无需预先召唤实体。预览固定在玩家前方 3.5 格，走到侧面可以观察它随视角转向。每名玩家同时只能创建一个预览，重复执行会重新放置。
+
+- 固定槽由「星辉守卫」标题、两枚浮动紫水晶、一块底板和 12 格能量条组成。每 4 tick 改变一格，每 12 tick 调整两枚水晶的插值目标。
+- 按住潜行键，额外显示末影之眼和实时能量读数。松开后收起。附近的其他玩家仍看到主图案，各自独立控制详情。
+- `/nametagapi demo off` 只关闭自己创建的预览。临时 Marker 不保存到世界，也不会跟随跨维度传送命令离开当前世界。预览在 2400 tick 后自动关闭。离线或切换维度也会清理。
+
+示例源码见 [NameTagDemo.java](src/main/java/com/perry/nametagapi/NameTagDemo.java)。下方的 `group`、`dynamic`、`batch` 可以用来观察标签跟随实际实体的效果。
+
+## 跟随与调试
+
+普通宿主优先用虚拟乘客跟随，载具、已有乘客的宿主和部分特殊实体采用位置同步。超过 64 个虚拟乘客时分层挂载。超过协议包数上限时在同一轮拆成多个 Bundle。每个可见成员都有生成、网络和渲染成本。
+
+以下管理员命令在附近的牛身上叠加演示。最后两条会影响该宿主上所有模组的标签。
+
+```mcfunction
+/nametagapi group @e[type=cow,sort=nearest,limit=1]
+/nametagapi dynamic @e[type=cow,sort=nearest,limit=1]
+/nametagapi batch @e[type=cow,sort=nearest,limit=1] 64
+/nametagapi demo4 @e[type=cow,sort=nearest,limit=1]
+/nametagapi follow @e[type=cow,sort=nearest,limit=1] position
+/nametagapi clear @e[type=cow,sort=nearest,limit=1]
+```
+
+`group` 混合文字、物品和方块。`dynamic` 每 20 tick 切换图标。`batch` 生成 1 到 256 个方块组成的方阵。`demo4` 在已显示的命令标签上向执行者播放图腾效果。`follow` 接受 `auto`、`position` 和 `passenger`，强制骑乘可能影响真实乘客的座位。`clear` 移除全部槽。
+
+## 验证
+
+使用 JDK 25，执行 `./gradlew build` 生成服务端 JAR。已有接受 Minecraft EULA 的 `run/eula.txt` 时，可另行执行 `./gradlew runIntegrationServer`。测试服仅监听本机，使用 `build/integration-server` 下的独立世界，完成后自动退出。模拟连接的发包检查不能验证实际客户端的动画、裁剪和座位显示。

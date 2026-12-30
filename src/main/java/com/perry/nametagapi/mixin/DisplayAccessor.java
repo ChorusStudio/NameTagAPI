@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 /**
  * Display 的同步字段全是 private static final，只能通过 accessor 拿到。
  * <p>
- * 这里只保留真正在用的三个（accessor 不用也不会有运行时开销，但留着容易误导）：
+ * 除了读取基础字段，还需要区分插值启动事件和普通同步字段。
  * <ul>
  *   <li>{@link #billboardRenderConstraints()} —— 固定 CENTER，让文字始终正对相机</li>
  *   <li>{@link #translation()} —— 行距抬升量（屏幕空间偏移）</li>
@@ -18,6 +18,11 @@ import org.spongepowered.asm.mixin.gen.Accessor;
  */
 @Mixin(Display.class)
 public interface DisplayAccessor {
+    @Accessor("DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID")
+    static EntityDataAccessor<Integer> interpolationDelay() {
+        throw new AssertionError();
+    }
+
     @Accessor("DATA_TRANSLATION_ID")
     static EntityDataAccessor<Vector3fc> translation() {
         throw new AssertionError();

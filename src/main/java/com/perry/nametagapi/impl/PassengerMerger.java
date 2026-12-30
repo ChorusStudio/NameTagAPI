@@ -28,6 +28,31 @@ public final class PassengerMerger {
     /** 没有可见假实体时用的空数组（共享、只读）。 */
     private static final int[] NO_PASSENGERS = new int[0];
 
+    // 仅识别这一次根挂载。send 内嵌套的普通包仍须按上次发布的表合并。
+    private static final ThreadLocal<RootSend> ROOT = new ThreadLocal<>();
+
+    private static final class RootSend {
+        final ServerPlayer player;
+        final ClientboundSetPassengersPacket packet;
+        boolean nested;
+
+        RootSend(ServerPlayer player, ClientboundSetPassengersPacket packet) {
+            this.player = player;
+            this.packet = packet;
+        }
+    }
+
+    static boolean sendRoot(ServerPlayer player, ClientboundSetPassengersPacket root, Packet<?> batch) {
+        RootSend sending = new RootSend(player, root);
+        ROOT.set(sending);
+        try {
+            player.connection.send(batch);
+            return sending.nested;
+        } finally {
+            ROOT.remove();
+        }
+    }
+
     private PassengerMerger() {
     }
 
@@ -61,13 +86,21 @@ public final class PassengerMerger {
     }
 
     private static Packet<?> merge(ServerPlayer player, ClientboundSetPassengersPacket packet) {
+        RootSend sending = ROOT.get();
+        if (sending != null && sending.player == player && sending.packet.getVehicle() == packet.getVehicle()) {
+            if (sending.packet == packet) return packet;
+            sending.nested = true;
+        }
+        // 虚拟锚点没有原版追踪器。它的子树由本模组完整维护，不参与宿主乘客表合并。
+        if (NameTagRegistry.isFakeId(packet.getVehicle())) return packet;
         NameTagHolder holder = NameTagRegistry.holderFor(packet.getVehicle());
         int[] existing = packet.getPassengers();
         // holder 已经没了（标签全摘掉 / 实体没了）也要走一遍：残留的假 id 必须从乘客表里清掉，
         // 否则客户端会一直挂着一条指向不存在实体的乘客项，而再也没有人能修它。
-        int[] mine = holder == null ? NO_PASSENGERS : holder.visibleIds(player);
+        int[] mine = holder == null ? NO_PASSENGERS : holder.passengersFor(player, packet.getVehicle());
 
-        if (!containsFake(existing) && mine.length == 0) {
+        // 大组自己下发的乘客包通常恰好等于快照，避免装箱查询和复制整个数组。
+        if (Arrays.equals(existing, mine) || (mine.length == 0 && !containsFake(existing))) {
             return packet;
         }
 

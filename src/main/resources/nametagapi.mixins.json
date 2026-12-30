@@ -4,13 +4,14 @@
   "package": "com.perry.nametagapi.mixin",
   "compatibilityLevel": "JAVA_25",
   "mixins": [
-    "ChunkMapAccessor",
-    "ClientboundEntityEventPacketAccessor",
     "DisplayAccessor",
+    "DisplayMixin",
+    "EntityAccessor",
     "PacketSendMixin",
     "ServerEntityMixin",
-    "TextDisplayAccessor",
-    "TrackedEntityAccessor"
+    "ServerLevelMixin",
+    "SynchedEntityDataAccessor",
+    "TextDisplayAccessor"
   ],
   "injectors": {
     "defaultRequire": 1
