@@ -120,7 +120,8 @@ final class NameTagHolder {
     }
 
     void collect() {
-        round.addAll(viewers.values());
+        // 先完成快照，再清理可能触发出站回调的失效关系。addAll 会额外复制一份数组。
+        for (Viewer viewer : viewers.values()) round.add(viewer);
         for (int i = 0; i < round.size(); i++) {
             Viewer viewer = round.get(i);
             if (!viewer.removed && !viewer.valid()) removeObserver(viewer.player, true);
