@@ -43,6 +43,7 @@ final class ContractChecks {
     private static final Identifier LABEL = Identifier.fromNamespaceAndPath("second", "title");
 
     static void run(ServerLevel level) {
+        simpleLabels(level);
         snapshots(level);
         slotChanges(level);
         rejoinDuringCleanup(level);
@@ -57,6 +58,37 @@ final class ContractChecks {
 
     private static DisplayMember member(Entity host, Probe probe, Identifier id) {
         return NameTags.visible(host, probe.player).get(id).getFirst();
+    }
+
+    private static void simpleLabels(ServerLevel level) {
+        var host = new ArmorStand(level, 0, 64, 0);
+        var a = new Probe(level, "ReaderA");
+        var b = new Probe(level, "ReaderB");
+        NameTags.attach(host, LABEL, (entity, viewer) ->
+                Component.literal(entity == host && viewer == a.player ? "A" : "B"));
+        var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        NameTags.attach(host, GROUP, icon);
+        a.pair(host);
+        b.pair(host);
+        check(!NameTags.playTotemEffect(host, a.player, LABEL) && a.sends == 0, "effect before first display");
+        step(level);
+        for (var probe : List.of(a, b)) {
+            var data = probe.metadata(member(host, probe, LABEL).entityId());
+            check(value(data, TextDisplayAccessor.text()).getString().equals(probe == a ? "A" : "B"),
+                    "text lambda lost viewer context");
+            probe.reset();
+        }
+        check(NameTags.playTotemEffect(host, a.player, LABEL)
+                && NameTags.playTotemEffect(host, a.player, GROUP)
+                && a.count(ClientboundEntityEventPacket.class) == 2 && b.sends == 0, "default effect target");
+        NameTags.detach(host, LABEL);
+        check(!NameTags.playTotemEffect(host, a.player, LABEL), "effect on detached label");
+        NameTags.attach(host, GROUP, DisplayGroup.builder().part("icon", icon).build());
+        step(level);
+        a.reset();
+        check(!NameTags.playTotemEffect(host, a.player, GROUP) && a.sends == 0
+                && NameTags.playTotemEffect(host, a.player, GROUP, "icon"), "unexpected fallback to first member");
+        clear(host);
     }
 
     // Simulate PlayerNametags preferences without depending on a game mod or modifying its classes.

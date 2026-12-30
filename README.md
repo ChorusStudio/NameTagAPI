@@ -1,8 +1,63 @@
 # NameTagAPI 2.0.0
 
-给 Minecraft 实体挂上逐玩家文字或原生 Display 组合。仅支持 Fabric 独立服务端，客户端无需安装本模组。下游只依赖 `com.perry.nametagapi.api` 包。在宿主所属的服务端线程调用 API、查询快照和修改模板。
+给 Minecraft 实体挂文字、物品或方块。仅支持 Fabric 独立服务端，客户端无需安装本模组。
+
+## 第一个名牌
+
+先按[接入](#接入)添加依赖。以下示例在服务端线程调用，`host` 是已入世的实体，`viewer` 是观察它的玩家。只需从本模组导入 `com.perry.nametagapi.api.NameTags`。
+
+**Java**
+
+```java
+var id = Identifier.fromNamespaceAndPath("example", "title");
+NameTags.attach(host, id, Component.literal("商人"));
+```
+
+**Kotlin**
+
+```kotlin
+val id = Identifier.fromNamespaceAndPath("example", "title")
+NameTags.attach(host, id, Component.literal("商人"))
+```
+
+使用自己模组的命名空间。对同一实体再次使用相同 ID，会替换原来的名牌。新建和修改在 tick 末显示。业务结束时用 `NameTags.detach(host, id)` 摘除自己的名牌。
+
+### 让不同玩家看到不同文字
+
+将上面示例的第二行换成下面的调用。默认每 tick 为每位追踪该实体的其他玩家求值一次。回调只读，返回一个 `Component`，不能返回 `null`。
+
+```java
+NameTags.attach(host, id, (entity, player) ->
+        Component.literal(player.isSpectator() ? "商人（旁观）" : "商人"));
+```
+
+```kotlin
+NameTags.attach(host, id) { _, player ->
+    Component.literal(if (player.isSpectator) "商人（旁观）" else "商人")
+}
+```
+
+需要按隐身、队伍或权限隐藏整行时，见[控制可见性和更新频率](#控制可见性和更新频率)。空文字仍占一行。
+
+### 在名牌上播放图腾效果
+
+在标签结算外调用，先检查当前业务权限。下面的写法适用于文字和单个 Display。成功提交发送时返回 `true`，目标还没显示、已隐藏或已摘除时返回 `false`，不会补播。
+
+```java
+if (!host.isInvisibleTo(viewer)) {
+    NameTags.playTotemEffect(host, viewer, id);
+}
+```
+
+```kotlin
+if (!host.isInvisibleTo(viewer)) {
+    NameTags.playTotemEffect(host, viewer, id)
+}
+```
 
 ## 接入
+
+下游只依赖 `com.perry.nametagapi.api` 包。在宿主所属的服务端线程调用 API、查询快照和修改模板。
 
 本分支面向 Minecraft 26.4.1 和 Java 25。服务端安装匹配版本的 Fabric Loader、Fabric API 和 NameTagAPI。开发时可在本仓库执行 `./gradlew publishToMavenLocal`，再在使用 Fabric Loom 的下游项目中声明本地依赖。Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。
 
@@ -38,22 +93,7 @@ dependencies {
 
 </details>
 
-## 挂载文字
-
-每个宿主上的一个 `Identifier` 对应一个槽。使用自己的命名空间。以下 Java 示例中 `host` 是已经成功入世的服务端 `Entity`。
-
-```java
-var id = Identifier.fromNamespaceAndPath("example", "badge");
-NameTags.attach(host, id, Component.literal("商人"));
-```
-
-同 ID 再次挂载会替换定义，保留原来的排列位置。要根据观察者显示不同内容，可传入明确类型的 `TextTag`。
-
-```java
-TextTag titleForViewer = (entity, viewer) ->
-        Component.literal(viewer.isSpectator() ? "商人（旁观）" : "商人");
-NameTags.attach(host, id, titleForViewer);
-```
+## 控制可见性和更新频率
 
 回调默认对所有追踪宿主的其他玩家生效。队伍、隐身、权限等条件由业务在 `isVisible` 中判断。下例用 Kotlin 每 5 tick 更新一次名字，每 tick 检查隐身和潜行状态。
 
@@ -64,18 +104,31 @@ val name = object : TextTag {
     override fun seeThroughStatus(viewer: ServerPlayer) = SeeThroughStatus.VANILLA
     override fun updateIntervalTicks(viewer: ServerPlayer) = 5
 }
-NameTags.attach(player, Identifier.fromNamespaceAndPath("example", "name"), name)
+NameTags.attach(host, id, name)
 ```
 
-## 组合 Display
+## 显示物品、文字或方块
 
-调用方维护模板，无需把模板加入世界。若使用已入世的模板，原版继续独立管理它。先挂单个模板，再把文字和物品放进同一槽。
+把原版 Display 当作模板，无需将它加入世界。用普通 setter 更新模板时，名牌会自动同步。若模板已入世，原版仍独立管理它。
+
+```java
+var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, host.level());
+icon.setItemStack(new ItemStack(Items.EMERALD));
+NameTags.attach(host, id, icon);
+// 之后换成钻石
+icon.setItemStack(new ItemStack(Items.DIAMOND));
+```
+
+要一起显示多个模板，传入 `List.of(title, icon)`（Kotlin 用 `listOf(title, icon)`）。每个模板的位置和样式由调用方设置。
+
+## 组合 Display 与逐玩家成员
+
+一个实体上的每个 ID 占一个排列位置，称为槽。要给一组模板指定成员名、整组可见性或高度，用 `DisplayGroup.builder()`。下面是独立示例，文字和物品共用一个槽。
 
 ```java
 var title = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, host.level());
 title.setText(Component.literal("商人"));
 title.setBillboardConstraints(Display.BillboardConstraints.CENTER);
-NameTags.attach(host, id, title);
 
 var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, host.level());
 icon.setItemStack(new ItemStack(Items.EMERALD));
@@ -87,7 +140,7 @@ icon.setTransformation(new Transformation(
 var badge = DisplayGroup.builder()
         .part("title", title)
         .part("icon", icon)
-        .visibleWhen((entity, viewer) -> !entity.isInvisibleTo(viewer))
+        .visibleWhen((entity, player) -> !entity.isInvisibleTo(player))
         .height(0.40)
         .priority(10)
         .build();
@@ -96,6 +149,7 @@ NameTags.attach(host, id, badge);
 
 - 高优先级的槽靠近宿主，同优先级按挂载顺序排列。上例两个成员共享 0.30 格抬升量，下一槽从 0.70 格起算。每个非空槽至少留 0.05 格，默认 0.275 格。空组不占高度，空文字仍占一行。
 - 文字槽和单个 Display 的成员 key 为 `"main"`。组内 key 非空白、区分大小写、不能重复。持续可见的同一槽内，保持内容类别、成员 key 和实体类型可以保留虚拟身份。切换文字槽和原生 TextDisplay 会重建身份。
+- 三参数 `playTotemEffect` 只查找 `"main"`，不会改选第一项。对上例中的图标播放效果时，检查权限后调用 `NameTags.playTotemEffect(host, viewer, id, "icon")`。
 - `NameTags.attach(host, id, List.of(title, icon))` 复制列表，按模板 UUID 字符串生成 key。模板要重复使用或替换后保持 key 时，用 builder 指定。
 - 仅接收条件不同可用固定组的 `visibleWhen`，共享成员和模板订阅。不同玩家需要不同组合时，改用 `DisplayTag` 并尽量复用已创建的模板和列表。
 
@@ -123,7 +177,9 @@ NameTags.attach(host, id, personalized);
 
 `parts()` 只返回成员，上例显式保留可见性，采用默认优先级和行高。成员一旦选中，模板更新无需等待下一次选择。
 
-## 更新、查询与回收
+## 进阶参考
+
+### 更新、查询与回收
 
 配对只登记追踪关系，首次显示和后续修改统一在服务端 tick 末结算。玩家可能先看到宿主。标签回调只读，允许查询快照，禁止修改任何宿主的标签、刷新、播放效果或写模板。回调抛出普通异常或返回非法结果时，该槽本轮对该玩家隐藏，下一轮重新判断。
 
@@ -140,15 +196,7 @@ NameTags.attach(host, id, personalized);
 
 刷新请求会合并。出站回调中的新请求留到下一轮。对于 `ShowEntity` 的内嵌名称、`ShowItem` 和物品组件内部共享对象，应构造新值并替换外层。修改旧对象再刷新可能影响已交给网络层的包。
 
-播放图腾效果前，由业务检查玩家的当前权限。例如以下代码假定目标仍为上面的 `badge` 槽。效果只发给已提交的成员。目标缺失、槽被摘除或同 ID 重建时返回 false，不补播。请在结算外调用。
-
-```java
-if (!host.isInvisibleTo(viewer)) {
-    NameTags.playTotemEffect(host, viewer, id, "title");
-}
-```
-
-虚拟 ID 与模板 ID 不同。不要跨隐藏、重生或跨维度缓存身份。尚未提交的挂载或摘除不会改变 `visible` 的上次提交结果。枚举成本随可见成员数量增长。
+图腾效果只发给上次完整提交的成员，同 ID 摘除后重挂需等新成员显示。虚拟 ID 与模板 ID 不同。不要跨隐藏、重生或跨维度缓存身份。尚未提交的挂载或摘除不会改变 `visible` 的上次提交结果。枚举成本随可见成员数量增长。
 
 预挂载后若自行放弃生成，应主动摘除自己的槽。重生和跨维度迁移定义，原模板仍引用原世界。临时世界关闭前，应摘除槽或换用新世界的模板并释放旧引用。宿主销毁、区块卸载或玩家断线后需要重新挂载。
 
@@ -158,13 +206,13 @@ if (!host.isInvisibleTo(viewer)) {
 
 | 旧用法 | 2.0 |
 |---|---|
-| `NameTag`、`NameTag.simple(text)` | 文字回调实现 `TextTag`，固定文字直接传 `Component`，混合定义表使用 `Tag` |
+| `NameTag`、`NameTag.simple(text)` | 直接传文字 lambda 或固定 `Component`，需要更多控制时实现 `TextTag`，混合定义表使用 `Tag` |
 | `attach(host, tag, id)` | `attach(host, id, tag)` |
 | `DisplayTag.builder()` | `DisplayGroup.builder()` |
 | `of`、`displays`、`displayGroups`、`ofHolder` | 使用 `tags` 和 `visible`，移除自行驱动同步及查询未生成身份的逻辑 |
 | `invalidate` | 按用途选 `invalidateTag` 或 `invalidateTemplate`，批量操作遍历自有 ID |
 | `clear`、`setFollowMode` | 按 ID 摘除自己的槽，跟随由框架自动选择 |
-| 自行构造图腾事件包 | `playTotemEffect` 指向自己的槽和成员 |
+| 自行构造图腾事件包 | 文字和单个 Display 用 `playTotemEffect(host, viewer, id)`，组合可额外指定成员名 |
 
 ## 游戏内预览
 
