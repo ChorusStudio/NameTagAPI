@@ -18,6 +18,7 @@ import java.util.*;
 /** 槽的生命周期从首次挂载到摘除。替换定义保留槽，身份仅由实际使用它的视图持有。 */
 final class NameTagSlot {
     final Identifier id;
+    int index = -1;
     Tag tag;
     boolean refresh;
     private VirtualTextDisplay textDisplay;

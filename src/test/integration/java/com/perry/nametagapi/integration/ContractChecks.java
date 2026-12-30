@@ -44,6 +44,7 @@ final class ContractChecks {
 
     static void run(ServerLevel level) {
         snapshots(level);
+        slotChanges(level);
         personalText(level);
         redraw(level);
         callbackFailure(level);
@@ -234,6 +235,37 @@ final class ContractChecks {
         check(a.removed() == 2 && a.count(ClientboundAddEntityPacket.class) == 2
                 && List.copyOf(NameTags.visible(host, a.player).keySet()).equals(List.of(LABEL, GROUP))
                 && List.copyOf(definitions.keySet()).equals(List.of(GROUP, LABEL)), "slot order or snapshot changed");
+        clear(host);
+    }
+
+    private static void slotChanges(ServerLevel level) {
+        var host = new ArmorStand(level, 0, 64, 0);
+        var a = new Probe(level, "SlotsA");
+        var b = new Probe(level, "SlotsB");
+        var late = new Probe(level, "SlotsLate");
+        var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        NameTags.attach(host, GROUP, icon);
+        NameTags.attach(host, LABEL, Component.literal("keep"));
+        a.pair(host);
+        b.pair(host);
+        step(level);
+        int keep = member(host, a, LABEL).entityId();
+        int old = member(host, a, GROUP).entityId();
+        NameTags.detach(host, GROUP);
+        NameTags.attach(host, GROUP, icon);
+        NameTagRegistry.onStopTracking(host, b.player);
+        late.pair(host);
+        check(NameTags.playTotemEffect(host, a.player, LABEL, "main")
+                && !NameTags.playTotemEffect(host, late.player, LABEL, "main"), "effect before slot rebuild");
+        a.reset();
+        step(level);
+        check(a.removedOnly(old) && member(host, a, GROUP).entityId() != old
+                && member(host, a, LABEL).entityId() == keep && member(host, late, LABEL).entityId() == keep,
+                "slot rebuild confused retained and replaced members");
+        NameTags.detach(host, LABEL);
+        NameTags.attach(host, LABEL, Component.literal("new"));
+        step(level);
+        check(member(host, a, LABEL).entityId() != keep, "reattached text reused retired identity");
         clear(host);
     }
 

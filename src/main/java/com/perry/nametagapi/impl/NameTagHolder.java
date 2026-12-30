@@ -64,7 +64,11 @@ final class NameTagHolder {
     }
 
     void detach(Identifier id) {
-        if (slots.remove(id) != null) orderedSlots = null;
+        NameTagSlot removed = slots.remove(id);
+        if (removed != null) {
+            removed.index = -1;
+            orderedSlots = null;
+        }
         if (slots.isEmpty()) followMode = FollowMode.AUTO;
     }
 
@@ -131,7 +135,11 @@ final class NameTagHolder {
     void prepare(int tick) {
         if (round.isEmpty()) return;
         base = FollowStrategy.usePosition(host, followMode) ? FollowStrategy.anchorPosition(host) : null;
-        if (orderedSlots == null) orderedSlots = slots.values().toArray(NameTagSlot[]::new);
+        if (orderedSlots == null) {
+            orderedSlots = slots.values().toArray(NameTagSlot[]::new);
+            for (int i = 0; i < orderedSlots.length; i++) orderedSlots[i].index = i;
+            for (Viewer viewer : viewers.values()) viewer.reindex();
+        }
         for (int i = 0; i < round.size(); i++) {
             Viewer viewer = round.get(i);
             if (!viewer.valid()) continue;
@@ -191,7 +199,9 @@ final class NameTagHolder {
     boolean playTotemEffect(ServerPlayer player, Identifier id, String key) {
         Viewer viewer = viewerFor(player);
         if (viewer == null || !viewer.valid()) return false;
-        var view = viewer.views.get(slots.get(id));
+        var slot = slots.get(id);
+        if (slot == null || slot.index < 0 || viewer.views == null) return false;
+        var view = viewer.views[slot.index];
         if (view == null) return false;
         int target = view.entityId(key);
         if (target == -1) return false;
@@ -210,7 +220,8 @@ final class NameTagHolder {
         final ServerPlayer player;
         final ServerLevel level;
         final ServerGamePacketListenerImpl connection;
-        final Map<NameTagSlot, NameTagSlot.View> views = new IdentityHashMap<>();
+        NameTagSlot.View[] views;
+        int viewCount;
         final PassengerTree tree = new PassengerTree();
         ArrayList<NameTagSlot.View> committed = new ArrayList<>();
         ArrayList<NameTagSlot.View> target = new ArrayList<>();
@@ -228,6 +239,17 @@ final class NameTagHolder {
             this.player = player;
             level = (ServerLevel) player.level();
             connection = player.connection;
+            if (orderedSlots != null) views = new NameTagSlot.View[orderedSlots.length];
+        }
+
+        void reindex() {
+            views = new NameTagSlot.View[orderedSlots.length];
+            // 摘除的旧槽仍由 committed 持有，撤下完成后才能释放。
+            for (int i = 0; i < committed.size(); i++) {
+                var view = committed.get(i);
+                int index = view.slot().index;
+                if (index >= 0) views[index] = view;
+            }
         }
 
         boolean valid() {
@@ -239,12 +261,14 @@ final class NameTagHolder {
         void prepare(int tick) {
             count = 0;
             needsAppend = false;
-            for (NameTagSlot slot : orderedSlots) {
+            viewCount = committed.size();
+            for (int i = 0; i < orderedSlots.length; i++) {
+                NameTagSlot slot = orderedSlots[i];
                 if (!slot.visible(host, player)) continue;
-                var view = views.get(slot);
+                var view = views[i];
                 if (view == null) {
-                    view = slot.new View();
-                    views.put(slot, view);
+                    views[i] = view = slot.new View();
+                    viewCount++;
                 }
                 if (view.prepare(host, player, tick)) target.add(view);
             }
@@ -263,16 +287,24 @@ final class NameTagHolder {
             }
         }
 
-        void commit() {
-            if (views.size() != target.size()) {
-                for (var it = views.values().iterator(); it.hasNext();) {
-                    var view = it.next();
-                    if (!view.selected) {
-                        view.close();
-                        it.remove();
-                    }
+        void releaseViews(boolean all) {
+            for (int i = 0; i < committed.size(); i++) {
+                var view = committed.get(i);
+                if (view.slot().index < 0) view.close();
+            }
+            if (views == null) return;
+            for (int i = 0; i < views.length; i++) {
+                var view = views[i];
+                if (view != null && (all || !view.selected)) {
+                    // 重建索引前断开追踪时，旧数组还可能含有已摘除的槽。
+                    if (view.slot().index >= 0) view.close();
+                    views[i] = null;
                 }
             }
+        }
+
+        void commit() {
+            if (viewCount != target.size()) releaseViews(false);
             for (int i = 0; i < target.size(); i++) target.get(i).commit();
             committed.clear();
             var temp = committed;
@@ -424,8 +456,7 @@ final class NameTagHolder {
             position = false;
             ids = direct = EMPTY;
             tree.close();
-            for (var view : views.values()) view.close();
-            views.clear();
+            releaseViews(true);
             committed.clear();
             target.clear();
         }
