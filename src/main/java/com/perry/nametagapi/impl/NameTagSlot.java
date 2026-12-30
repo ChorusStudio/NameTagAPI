@@ -8,10 +8,9 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.resources.Identifier;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 
 import java.util.*;
 
@@ -42,10 +41,10 @@ final class NameTagSlot {
         }
     }
 
-    private DisplayGroupState create(List<DisplayPart> parts, Entity host) {
+    private DisplayGroupState create(List<DisplayPart> parts) {
         if (identities == null) identities = new DisplayGroupState.Identities();
         DisplayGroupState result = new DisplayGroupState(identities);
-        result.initialize(parts, host.level());
+        result.initialize(parts);
         return result;
     }
 
@@ -97,7 +96,7 @@ final class NameTagSlot {
                     priority = definition.priority(player);
                     height = Math.max(NameTagConfig.MIN_LINE_HEIGHT, definition.lineHeight(player));
                     if (fixedDefinition != definition) {
-                        if (fixed == null || !fixed.reuse(definition.parts())) fixed = create(definition.parts(), host);
+                        if (fixed == null || !fixed.reuse(definition.parts())) fixed = create(definition.parts());
                         fixedDefinition = definition;
                     }
                 }
@@ -171,13 +170,13 @@ final class NameTagSlot {
                     changes |= TEXT;
                 }
                 if (textDisplay == null) {
-                    textDisplay = new VirtualTextDisplay((ServerLevel) host.level());
+                    textDisplay = new VirtualTextDisplay();
                     NameTagRegistry.registerFakeId(textDisplay.id);
                 }
                 if (!textBound) textUsers++;
                 return select(null);
             }
-            return select(parts == null ? group : create(parts, host));
+            return select(parts == null ? group : create(parts));
         }
 
         private boolean select(DisplayGroupState next) {
@@ -234,7 +233,7 @@ final class NameTagSlot {
 
         List<DisplayMember> snapshot() {
             if (group != null) return group.snapshot(lift);
-            return List.of(new DisplayMember("main", EntityTypes.TEXT_DISPLAY, textDisplay.id, textDisplay.uuid, lift));
+            return List.of(new DisplayMember("main", EntityType.TEXT_DISPLAY, textDisplay.id, textDisplay.uuid, lift));
         }
 
         private void dropText() {

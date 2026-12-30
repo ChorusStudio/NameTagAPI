@@ -10,7 +10,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Marker;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.portal.TeleportTransition;
@@ -125,7 +125,7 @@ final class DemoChecks {
     }
 
     private static Marker preview(ServerLevel level) {
-        var markers = level.getEntities(EntityTypes.MARKER, marker -> NameTags.tags(marker).containsKey(BADGE));
+        var markers = level.getEntities(EntityType.MARKER, marker -> NameTags.tags(marker).containsKey(BADGE));
         check(markers.size() == 1, "expected exactly one demo host");
         return markers.getFirst();
     }

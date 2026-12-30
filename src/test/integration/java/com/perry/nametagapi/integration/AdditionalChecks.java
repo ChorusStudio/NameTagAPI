@@ -21,9 +21,8 @@ import net.minecraft.server.players.PlayerList;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Marker;
-import net.minecraft.world.entity.UpdateInterval;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.level.Level;
@@ -79,7 +78,7 @@ final class AdditionalChecks {
         online.put(before.getUUID(), before);
         try {
             NameTags.attach(before, label, Component.literal("waiting"));
-            NameTags.attach(before, icon, new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level));
+            NameTags.attach(before, icon, new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level));
             NameTagRegistry.setFollowMode(before, FollowMode.POSITION);
             var original = NameTags.tags(before);
             viewer.pair(before);
@@ -128,7 +127,7 @@ final class AdditionalChecks {
         }
     }
 
-    // 使用真实的 ServerEntity 和命令分发器，覆盖 Mixin 挂点和 26.4.1 的参数校验。
+    // 使用真实的 ServerEntity 和命令分发器，覆盖 Mixin 挂点和 1.21.11 的参数校验。
     private static void commandsAndPairing(ServerLevel level) {
         var server = level.getServer();
         var host = new ArmorStand(level, 0, 64, 0);
@@ -139,7 +138,7 @@ final class AdditionalChecks {
         commands.performPrefixedCommand(source, "nametagapi dynamic @s");
         check(NameTags.tags(host).size() == 3, "demo commands");
         var probe = new Probe(level, "Pairing");
-        var tracker = new ServerEntity(level, host, UpdateInterval.NEVER, false, null);
+        var tracker = new ServerEntity(level, host, Integer.MAX_VALUE, false, null);
         tracker.addPairing(probe.player);
         check(probe.packets.getFirst() instanceof ClientboundAddEntityPacket first && first.getId() == host.getId(),
                 "host must spawn first");
@@ -165,7 +164,7 @@ final class AdditionalChecks {
         tracker.removePairing(probe.player);
         check(probe.removed() == 13 && NameTags.visible(host, probe.player).isEmpty(), "real unpair");
         check(probe.packets.getLast() instanceof net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket remove
-                && remove.entityIds().size() == 1 && remove.entityIds().contains(host.getId()), "host removed before tags");
+                && remove.getEntityIds().size() == 1 && remove.getEntityIds().contains(host.getId()), "host removed before tags");
         probe.reset();
         probe.afterSend = () -> tracker.removePairing(probe.player);
         tracker.addPairing(probe.player);
@@ -189,8 +188,8 @@ final class AdditionalChecks {
     private static void specialHosts(ServerLevel level) {
         var probe = new Probe(level, "SpecialHosts");
         var icon = Identifier.fromNamespaceAndPath("test", "icon");
-        var template = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
-        for (var type : java.util.List.of(EntityTypes.OAK_BOAT, EntityTypes.OMINOUS_ITEM_SPAWNER)) {
+        var template = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
+        for (var type : java.util.List.of(EntityType.OAK_BOAT, EntityType.OMINOUS_ITEM_SPAWNER)) {
             Entity host = type.create(level, EntitySpawnReason.COMMAND);
             NameTags.attach(host, icon, template);
             probe.reset();
@@ -213,7 +212,7 @@ final class AdditionalChecks {
         var label = Identifier.fromNamespaceAndPath("test", "legacy");
         var icon = Identifier.fromNamespaceAndPath("test", "icon");
         NameTags.attach(before, label, Component.literal("legacy"));
-        NameTags.attach(before, icon, new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level));
+        NameTags.attach(before, icon, new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level));
         var original = NameTags.tags(before);
         NameTagRegistry.carryOver(before, after);
         clear(before);
@@ -239,7 +238,7 @@ final class AdditionalChecks {
         var first = new ArmorStand(level, 0, 64, 0);
         var second = new ArmorStand(level, 2, 64, 0);
         var title = Component.literal("old");
-        var display = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var display = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         display.setText(title);
         NameTags.attach(first, id, display);
         NameTags.attach(second, id, display);
@@ -262,14 +261,14 @@ final class AdditionalChecks {
         var id = Identifier.fromNamespaceAndPath("test", "boundary");
         var host = new ArmorStand(level, 0, 64, 0);
         var members = new java.util.ArrayList<Display>();
-        for (int i = 0; i < 64; i++) members.add(new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level));
+        for (int i = 0; i < 64; i++) members.add(new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level));
         NameTags.attach(host, id, members);
 
         probe.pair(host);
         step(level);
         var old = NameTags.visible(host, probe.player).get(id);
         probe.reset();
-        members.add(new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level));
+        members.add(new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level));
         NameTags.attach(host, id, members);
         step(level);
         check(probe.count(ClientboundAddEntityPacket.class) == 3 && probe.removed() == 0
@@ -325,7 +324,7 @@ final class AdditionalChecks {
 
     private static void realPassenger(ServerLevel level) {
         var probe = new Probe(level, "Passenger");
-        var boat = EntityTypes.OAK_BOAT.create(level, EntitySpawnReason.COMMAND);
+        var boat = EntityType.OAK_BOAT.create(level, EntitySpawnReason.COMMAND);
         var rider = new ArmorStand(level, 0, 64, 0);
         check(rider.startRiding(boat, true, false), "rider setup");
         NameTags.attach(boat, Identifier.fromNamespaceAndPath("test", "boat"), Component.literal("boat"));
@@ -365,7 +364,7 @@ final class AdditionalChecks {
     // Marker 不会触发 ServerEntity 配对事件。让观察者进入和离开其区块追踪范围。
     private static void markerTracking(ServerLevel level) {
         var probe = new Probe(level, "TrackMarker");
-        var marker = new Marker(EntityTypes.MARKER, level);
+        var marker = new Marker(EntityType.MARKER, level);
         marker.setPos(0, 64, 0);
         probe.player.setPos(0, 64, 0);
         var chunk = level.getChunkAt(marker.blockPosition());
@@ -411,7 +410,7 @@ final class AdditionalChecks {
     private static void targetedTracking(ServerLevel level) {
         var id = Identifier.fromNamespaceAndPath("test", "targeted");
         var viewers = new ArrayList<Probe>();
-        var marker = new Marker(EntityTypes.MARKER, level) {
+        var marker = new Marker(EntityType.MARKER, level) {
             int checks;
             ServerPlayer excluded;
 
@@ -421,7 +420,7 @@ final class AdditionalChecks {
             }
         };
         marker.setPos(0, 64, 0);
-        var dragon = new EnderDragon(EntityTypes.ENDER_DRAGON, level);
+        var dragon = new EnderDragon(EntityType.ENDER_DRAGON, level);
         dragon.setPos(0, 64, 0);
         var part = dragon.getSubEntities()[0];
         try {

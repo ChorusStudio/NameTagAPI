@@ -12,7 +12,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Marker;
 import net.minecraft.world.entity.decoration.ArmorStand;
 
@@ -43,7 +43,7 @@ final class MutationChecks {
         var first = new Probe(level, "Writer");
         var second = new Probe(level, "Reader");
         int[] calls = {0};
-        TextTag result = (_, _) -> Component.literal("result");
+        TextTag result = (ignoredHost, ignoredViewer) -> Component.literal("result");
         NameTags.attach(host, A, (entity, viewer) -> {
             calls[0]++;
             NameTags.attach(entity, A, Component.literal("intermediate"));
@@ -110,7 +110,7 @@ final class MutationChecks {
         var host = new ArmorStand(level, 0, 64, 0);
         var first = new Probe(level, "First");
         var last = new Probe(level, "Last");
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         NameTags.attach(host, A, template);
         first.pair(host);
         last.pair(host);
@@ -135,7 +135,7 @@ final class MutationChecks {
         var host = new ArmorStand(level, 0, 64, 0);
         var other = new ArmorStand(level, 0, 64, 0);
         var p = new Probe(level, "Effects");
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var text = Component.literal("before");
         template.setText(text);
         int[] calls = {0};
@@ -197,7 +197,7 @@ final class MutationChecks {
         var discarded = new ArmorStand(level, 0, 64, 0);
         var rejected = new ArmorStand(level, 0, 64, 0);
         NameTags.attach(before, A, Component.literal("carried"));
-        NameTags.attach(host, A, (_, _) -> {
+        NameTags.attach(host, A, (ignoredHost, ignoredViewer) -> {
             for (Entity target : List.of(before, previous, disconnected, discarded, rejected)) {
                 NameTags.attach(target, B, Component.literal("pending"));
             }
@@ -226,7 +226,7 @@ final class MutationChecks {
     private static void reentrantApplication(ServerLevel level) {
         var p = new Probe(level, "Apply");
         var host = new ArmorStand(level, 0, 64, 0);
-        var marker = new Marker(EntityTypes.MARKER, level) {
+        var marker = new Marker(EntityType.MARKER, level) {
             boolean invoked;
 
             @Override public boolean broadcastToPlayer(ServerPlayer player) {
@@ -245,7 +245,7 @@ final class MutationChecks {
             check(level.addFreshEntity(marker), "marker setup");
             long deadline = System.nanoTime() + 5_000_000_000L;
             level.getServer().managedBlock(() -> level.getEntity(marker.getId()) == marker || System.nanoTime() >= deadline);
-            NameTags.attach(host, A, (_, _) -> {
+            NameTags.attach(host, A, (ignoredHost, ignoredViewer) -> {
                 NameTags.attach(marker, A, Component.literal("marker"));
                 NameTags.attach(host, B, Component.literal("queued"));
                 NameTags.detach(host, A);

@@ -6,7 +6,6 @@ import com.perry.nametagapi.mixin.TextDisplayAccessor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.syncher.SynchedEntityData.DataValue;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Display;
 import org.joml.Vector3f;
 
@@ -17,7 +16,7 @@ import java.util.UUID;
 /**
  * 一个「服务端并不存在」的 TextDisplay。
  * <p>
- * 直接向世界申请实体 id，不为每条文本构造完整的 Minecraft 实体。
+ * 直接分配原版实体 id，不为每条文本构造完整的 Minecraft 实体。
  */
 public final class VirtualTextDisplay {
     static final int TEXT = 1;
@@ -31,8 +30,8 @@ public final class VirtualTextDisplay {
     public final int id;
     public final UUID uuid;
 
-    public VirtualTextDisplay(ServerLevel level) {
-        this.id = level.getNextEntityId();
+    public VirtualTextDisplay() {
+        this.id = NameTagRegistry.nextEntityId();
         this.uuid = UUID.randomUUID();
     }
 

@@ -3,7 +3,6 @@ package com.perry.nametagapi.impl;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 
 import java.util.ArrayList;
@@ -34,7 +33,7 @@ final class PassengerTree {
                 Branch previous = used < this.branches.size() ? this.branches.get(used) : null;
                 VirtualTextDisplay root;
                 if (previous == null) {
-                    root = new VirtualTextDisplay((ServerLevel) host.level());
+                    root = new VirtualTextDisplay();
                     NameTagRegistry.registerFakeId(root.id);
                     packets.add(NameTagPackets.addDisplay(root.id, root.uuid, host.position()));
                 } else {

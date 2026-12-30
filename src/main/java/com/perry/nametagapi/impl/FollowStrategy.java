@@ -2,10 +2,10 @@ package com.perry.nametagapi.impl;
 
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityAttachment;
+import net.minecraft.world.entity.ItemSteerable;
 import net.minecraft.world.entity.OminousItemSpawner;
-import net.minecraft.world.entity.Saddleable;
+import net.minecraft.world.entity.PlayerRideable;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
-import net.minecraft.world.entity.decoration.Cushion;
 import net.minecraft.world.entity.vehicle.VehicleEntity;
 import net.minecraft.world.phys.Vec3;
 
@@ -26,8 +26,8 @@ final class FollowStrategy {
             // 船会按乘客总数移动真实玩家的座位。即使当前空载，也不要抢占可骑乘实体的座位。
             // OminousItemSpawner 在客户端强制骑乘时也会拒绝乘客。
             case AUTO -> needsObserverSync(entity) || entity.isVehicle()
-                    || entity instanceof VehicleEntity || entity instanceof Saddleable
-                    || entity instanceof Cushion || entity instanceof OminousItemSpawner
+                    || entity instanceof VehicleEntity || entity instanceof PlayerRideable
+                    || entity instanceof ItemSteerable || entity instanceof OminousItemSpawner
                     || entity.getAttachments().getNullable(EntityAttachment.PASSENGER, 1, 0) != null;
         };
     }

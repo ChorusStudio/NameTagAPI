@@ -40,7 +40,7 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.decoration.ArmorStand;
 
 import java.lang.management.ManagementFactory;
@@ -98,10 +98,10 @@ public final class IntegrationServer implements ModInitializer {
         Entity host = new ArmorStand(level, 0, 64, 0);
         Probe a = new Probe(level, "ObserverA");
         Probe b = new Probe(level, "ObserverB");
-        var block = new Display.BlockDisplay(EntityTypes.BLOCK_DISPLAY, level);
-        var item = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
-        var text = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
-        TextTag label = (_, observer) -> Component.literal(observer == a.player ? "A" : "B");
+        var block = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, level);
+        var item = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
+        var text = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
+        TextTag label = (ignored, observer) -> Component.literal(observer == a.player ? "A" : "B");
         NameTags.attach(host, LABEL, label);
         NameTags.attach(host, GROUP, DisplayGroup.builder().part("block", block).part("item", item).part("text", text)
                 .height(0.75).priority(5).build());
@@ -113,8 +113,8 @@ public final class IntegrationServer implements ModInitializer {
             var slots = NameTags.visible(host, probe.player);
             List<DisplayMember> parts = slots.get(GROUP);
             DisplayMember old = slots.get(LABEL).getFirst();
-            check(parts.size() == 3 && parts.get(0).type() == EntityTypes.BLOCK_DISPLAY
-                    && parts.get(1).type() == EntityTypes.ITEM_DISPLAY && parts.get(2).type() == EntityTypes.TEXT_DISPLAY,
+            check(parts.size() == 3 && parts.get(0).type() == EntityType.BLOCK_DISPLAY
+                    && parts.get(1).type() == EntityType.ITEM_DISPLAY && parts.get(2).type() == EntityType.TEXT_DISPLAY,
                     "mixed group members");
             check(parts.getFirst().lift() == parts.getLast().lift()
                     && Math.abs(old.lift() - parts.getFirst().lift() - 0.75) < 1e-6, "group charged height twice");
@@ -169,13 +169,13 @@ public final class IntegrationServer implements ModInitializer {
         Entity host = new ArmorStand(level, 0, 64, 0);
         Probe a = new Probe(level, "DynamicA");
         Probe b = new Probe(level, "DynamicB");
-        var first = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
-        var second = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var first = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
+        var second = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         first.getEntityData().set(TextDisplayAccessor.text(), Component.literal("first"));
         second.getEntityData().set(TextDisplayAccessor.text(), Component.literal("second"));
         List<DisplayPart> parts = new ArrayList<>(List.of(new DisplayPart("icon", first)));
         List<DisplayPart> other = List.of(new DisplayPart("icon", second));
-        DisplayTag tag = (_, observer) -> observer == a.player ? parts : other;
+        DisplayTag tag = (ignored, observer) -> observer == a.player ? parts : other;
         NameTags.attach(host, GROUP, tag);
 
         a.pair(host);
@@ -188,12 +188,12 @@ public final class IntegrationServer implements ModInitializer {
                 "per-observer templates");
         a.reset();
         b.reset();
-        parts.addFirst(new DisplayPart("extra", new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level)));
+        parts.addFirst(new DisplayPart("extra", new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level)));
         step(level);
         check(a.count(ClientboundAddEntityPacket.class) == 1 && a.removed() == 0
                 && NameTags.visible(host, a.player).get(GROUP).getLast().entityId() == icon, "insert changed old id");
         a.reset();
-        parts.set(1, new DisplayPart("icon", new Display.BlockDisplay(EntityTypes.BLOCK_DISPLAY, level)));
+        parts.set(1, new DisplayPart("icon", new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, level)));
         step(level);
         check(a.count(ClientboundAddEntityPacket.class) == 1 && a.removedOnly(icon)
                 && NameTags.visible(host, a.player).get(GROUP).getLast().entityId() != icon, "type change");
@@ -222,7 +222,7 @@ public final class IntegrationServer implements ModInitializer {
         int old = NameTags.visible(host, probe.player).get(GROUP).getFirst().entityId();
         for (int i = 0; i < 2; i++) {
             probe.reset();
-            if (i == 0) NameTags.attach(host, GROUP, new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level));
+            if (i == 0) NameTags.attach(host, GROUP, new Display.TextDisplay(EntityType.TEXT_DISPLAY, level));
             else NameTags.attach(host, GROUP, Component.literal("after"));
             step(level);
             var visible = NameTags.visible(host, probe.player);
@@ -270,7 +270,7 @@ public final class IntegrationServer implements ModInitializer {
     private static void anchor(ServerLevel level) {
         Entity host = new ArmorStand(level, 0, 64, 0);
         Probe probe = new Probe(level, "Anchor");
-        NameTags.attach(host, GROUP, new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level));
+        NameTags.attach(host, GROUP, new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level));
         NameTagRegistry.setFollowMode(host, FollowMode.POSITION);
 
         probe.pair(host);
@@ -299,7 +299,7 @@ public final class IntegrationServer implements ModInitializer {
         Probe probe = new Probe(level, "Benchmark");
         List<Display> group = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            group.add(new Display.BlockDisplay(EntityTypes.BLOCK_DISPLAY, level));
+            group.add(new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, level));
         }
         NameTags.attach(host, GROUP, group);
         NameTagRegistry.setFollowMode(host, FollowMode.PASSENGER);
@@ -461,12 +461,12 @@ public final class IntegrationServer implements ModInitializer {
 
         boolean removedOnly(int id) {
             return removed() == 1 && packets.stream().anyMatch(packet ->
-                    packet instanceof ClientboundRemoveEntitiesPacket remove && remove.entityIds().contains(id));
+                    packet instanceof ClientboundRemoveEntitiesPacket remove && remove.getEntityIds().contains(id));
         }
 
         int removed() {
             return this.packets.stream().filter(ClientboundRemoveEntitiesPacket.class::isInstance)
-                    .map(ClientboundRemoveEntitiesPacket.class::cast).mapToInt(p -> p.entityIds().size()).sum();
+                    .map(ClientboundRemoveEntitiesPacket.class::cast).mapToInt(p -> p.getEntityIds().size()).sum();
         }
 
         void reset() {

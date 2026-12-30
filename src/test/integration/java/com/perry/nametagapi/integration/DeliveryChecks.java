@@ -16,7 +16,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.decoration.ArmorStand;
 
 import java.util.Arrays;
@@ -44,7 +44,7 @@ final class DeliveryChecks {
         var rider = new ArmorStand(level, 0, 64, 0);
         check(rider.startRiding(host, true, false), "nested passenger setup");
         var probe = new Probe(level, "Nested");
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         NameTags.attach(host, ID, template);
         NameTagRegistry.setFollowMode(host, FollowMode.PASSENGER);
         probe.pair(host);
@@ -84,7 +84,7 @@ final class DeliveryChecks {
     private static void interrupt(ServerLevel level, boolean middle) {
         var host = new ArmorStand(level, 0, 64, 0);
         var probe = new Probe(level, "Interrupt");
-        var template = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var template = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
         var group = DisplayGroup.builder();
         int count = BundlerInfo.BUNDLE_SIZE_LIMIT + 64;
         for (int i = 0; i < count; i++) group.part("part" + i, template);
@@ -104,7 +104,7 @@ final class DeliveryChecks {
                 check(ids.add(add.getId()), "repeated add");
                 generated++;
             } else if (packet instanceof ClientboundRemoveEntitiesPacket remove) {
-                for (int id : remove.entityIds()) check(ids.remove(id), "unspawned identity removed");
+                for (int id : remove.getEntityIds()) check(ids.remove(id), "unspawned identity removed");
             }
         }
         check(generated > 0 && generated < count && ids.isEmpty() && NameTags.visible(host, probe.player).isEmpty(),
@@ -117,7 +117,7 @@ final class DeliveryChecks {
 
     private static void sharedUpdates(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level) {
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level) {
             int reads;
 
             @Override public float getYRot() {
@@ -147,7 +147,7 @@ final class DeliveryChecks {
 
     static void failedSend(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var probes = List.of(new Probe(level, "Sent"), new Probe(level, "Failed"), new Probe(level, "Skipped"));
         for (var probe : probes) {
             probe.player.setPos(0, 64, 0);

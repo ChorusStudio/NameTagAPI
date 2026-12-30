@@ -17,7 +17,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Brightness;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Marker;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemDisplayContext;
@@ -71,7 +71,7 @@ final class NameTagDemo {
 
     private static int show(CommandSourceStack source, ServerPlayer owner) {
         ServerLevel level = owner.level();
-        var marker = new Marker(EntityTypes.MARKER, level) {
+        var marker = new Marker(EntityType.MARKER, level) {
             @Override public boolean shouldBeSaved() { return false; }
 
             // 跨维度传送会重建为普通、可存档的 Marker，使预览失去清理时所需的实例。
@@ -102,7 +102,7 @@ final class NameTagDemo {
         this.right.setTransformationInterpolationDuration(12);
         var badge = DisplayGroup.builder().priority(10).height(0.62)
                 .part("title", title).part("left", this.left).part("right", this.right)
-                .part("frame", tile(Blocks.CONCRETE.black(), -0.93F, 0, -0.04F, 1.86F, 0.16F));
+                .part("frame", tile(Blocks.BLACK_CONCRETE, -0.93F, 0, -0.04F, 1.86F, 0.16F));
         for (int i = 0; i < SEGMENTS; i++) {
             this.bar[i] = tile(color(i), -0.89F + 0.15F * i, 0.03F, 0, 0.13F, 0.10F);
             badge.part("cell_" + i, this.bar[i]);
@@ -140,7 +140,7 @@ final class NameTagDemo {
         if (this.energy == SEGMENTS) this.step = -1;
         int index = this.step < 0 ? this.energy - 1 : this.energy;
         this.energy += this.step;
-        this.bar[index].setBlockState((this.step < 0 ? Blocks.CONCRETE.gray() : color(index)).defaultBlockState());
+        this.bar[index].setBlockState((this.step < 0 ? Blocks.GRAY_CONCRETE : color(index)).defaultBlockState());
         this.readout.setText(energyText());
         if (this.age % 12 == 0) {
             float y = this.age % 24 == 0 ? 0.31F : 0.43F;
@@ -159,11 +159,11 @@ final class NameTagDemo {
     }
 
     private static Block color(int index) {
-        return index < 4 ? Blocks.CONCRETE.purple() : index < 8 ? Blocks.CONCRETE.lightBlue() : Blocks.CONCRETE.cyan();
+        return index < 4 ? Blocks.PURPLE_CONCRETE : index < 8 ? Blocks.LIGHT_BLUE_CONCRETE : Blocks.CYAN_CONCRETE;
     }
 
     private Display.TextDisplay text(Component value, float x, float y, float scale) {
-        var text = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, this.host.level());
+        var text = new Display.TextDisplay(EntityType.TEXT_DISPLAY, this.host.level());
         text.setText(value);
         text.setFlags(Display.TextDisplay.FLAG_SHADOW);
         text.setBackgroundColor(0);
@@ -172,7 +172,7 @@ final class NameTagDemo {
     }
 
     private Display.ItemDisplay icon(Item item, float x, float y, float scale) {
-        var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, this.host.level());
+        var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, this.host.level());
         icon.setItemStack(new ItemStack(item));
         icon.setItemTransform(ItemDisplayContext.GUI);
         place(icon, x, y, 0, new Vector3f(scale));
@@ -180,7 +180,7 @@ final class NameTagDemo {
     }
 
     private Display.BlockDisplay tile(Block block, float x, float y, float z, float width, float height) {
-        var tile = new Display.BlockDisplay(EntityTypes.BLOCK_DISPLAY, this.host.level());
+        var tile = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, this.host.level());
         tile.setBlockState(block.defaultBlockState());
         place(tile, x, y, z, new Vector3f(width, height, 0.025F));
         return tile;

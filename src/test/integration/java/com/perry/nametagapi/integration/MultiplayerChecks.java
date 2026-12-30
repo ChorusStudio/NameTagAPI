@@ -14,7 +14,7 @@ import com.perry.nametagapi.integration.IntegrationServer.Probe;
 import com.perry.nametagapi.mixin.DisplayAccessor;
 import com.perry.nametagapi.mixin.TextDisplayAccessor;
 import com.sun.management.ThreadMXBean;
-import net.fabricmc.fabric.impl.networking.PacketListenerExtensions;
+import net.fabricmc.fabric.impl.networking.NetworkHandlerExtensions;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
@@ -28,7 +28,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.portal.TeleportTransition;
@@ -93,7 +93,7 @@ final class MultiplayerChecks {
             this.viewers[i].countOnly = true;
         }
         for (int i = 0; i < MEMBERS; i++) {
-            this.displays[i] = new Display.BlockDisplay(EntityTypes.BLOCK_DISPLAY, level);
+            this.displays[i] = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, level);
         }
         NameTags.attach(this.host, GROUP, List.of(this.displays));
         this.level = level;
@@ -127,8 +127,8 @@ final class MultiplayerChecks {
             for (Probe probe : this.viewers) {
                 // The mock transport never closes a Netty channel. End Fabric's channel registration
                 // without firing a second disconnect event that could hide missing TextTag cleanup.
-                ((PacketListenerExtensions) probe.player.connection).getAddon().endSession();
-                probe.player.getAdvancements().clearTriggers();
+                ((NetworkHandlerExtensions) probe.player.connection).getAddon().endSession();
+                probe.player.getAdvancements().stopListening();
             }
             for (String name : List.of("advancements", "stats")) {
                 var field = PlayerList.class.getDeclaredField(name);
@@ -258,7 +258,7 @@ final class MultiplayerChecks {
 
     private static void sharedLayout(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
-        var display = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var display = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
         Probe a = new Probe(level, "Higher");
         Probe b = new Probe(level, "Lower");
         NameTags.attach(host, Identifier.fromNamespaceAndPath("test", "spacer"), new TextTag() {
@@ -294,9 +294,9 @@ final class MultiplayerChecks {
     /** A stays paired while B and C join after different writes within the same server tick. */
     private static void joiningBetweenUpdates(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
-        var first = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
-        var second = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
-        var untouched = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var first = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
+        var second = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
+        var untouched = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
         var a = new Probe(level, "Early");
         var b = new Probe(level, "Middle");
         var c = new Probe(level, "Late");
@@ -329,7 +329,7 @@ final class MultiplayerChecks {
         step(level);
         for (var probe : probes) check(probe.sends == 0, "late observer received duplicate updates");
         // Switching sources of the same type must reset the old non-default height without respawning.
-        var fresh = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var fresh = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
         NameTags.attach(host, GROUP, DisplayGroup.builder().part("a", fresh).part("b", second).part("c", untouched).build());
         step(level);
         for (var probe : List.of(a, b, c)) {
@@ -377,7 +377,7 @@ final class MultiplayerChecks {
     private static void reselectTemplate(ServerLevel level, boolean initiallyHidden) {
         var host = new ArmorStand(level, 0, 64, 0);
         var other = new ArmorStand(level, 0, 64, 0);
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var text = Component.literal("original");
         template.getEntityData().set(TextDisplayAccessor.text(), text);
         List<DisplayPart> selected = new ArrayList<>();
@@ -423,7 +423,7 @@ final class MultiplayerChecks {
 
     private static void mutableDefaults(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var a = new Probe(level, "BeforeEdit");
         var b = new Probe(level, "AfterEdit");
         NameTags.attach(host, GROUP, template);
@@ -454,7 +454,7 @@ final class MultiplayerChecks {
     private static void reassertTree(ServerLevel level, int count) {
         var host = new ArmorStand(level, 0, 64, 0);
         var probe = new Probe(level, "Reassert");
-        var template = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var template = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
         var group = DisplayGroup.builder();
         for (int i = 0; i < count; i++) group.part("member" + i, template);
         NameTags.attach(host, GROUP, group.build());
@@ -547,7 +547,7 @@ final class MultiplayerChecks {
         var baseline = Set.copyOf(registered);
         var host = new ArmorStand(level, 0, 64, 0);
         var probes = List.of(new Probe(level, "Left"), new Probe(level, "Right"));
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var builder = DisplayGroup.builder();
         for (int i = 0; i < 129; i++) builder.part("piece" + i, template);
         var group = builder.build();

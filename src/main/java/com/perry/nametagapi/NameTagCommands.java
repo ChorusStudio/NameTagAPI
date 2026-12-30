@@ -1,6 +1,7 @@
 package com.perry.nametagapi;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.math.Transformation;
 import com.perry.nametagapi.api.DisplayGroup;
@@ -12,18 +13,17 @@ import com.perry.nametagapi.api.TextTag;
 import com.perry.nametagapi.impl.FollowMode;
 import com.perry.nametagapi.impl.NameTagRegistry;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.commands.CommandPermissionLevels;
+import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.ComponentArgument;
 import net.minecraft.commands.arguments.EntityArgument;
-import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
@@ -52,16 +52,16 @@ public final class NameTagCommands {
 
     public static void register() {
         NameTagDemo.register();
-        CommandRegistrationCallback.EVENT.register((dispatcher, _, _) ->
-                register(dispatcher));
+        CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) ->
+                register(dispatcher, buildContext));
     }
 
-    private static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+    private static void register(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext buildContext) {
         dispatcher.register(Commands.literal("nametagapi")
-                .requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS))
+                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
                 .then(Commands.literal("add")
                         .then(Commands.argument("targets", EntityArgument.entities())
-                                .then(Commands.argument("text", ComponentArgument.textComponent()).executes(context -> {
+                                .then(Commands.argument("text", ComponentArgument.textComponent(buildContext)).executes(context -> {
                                     Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
                                     for (Entity entity : targets) {
                                         Component text = ComponentArgument.getResolvedComponent(context, "text", entity);
@@ -152,9 +152,9 @@ public final class NameTagCommands {
                         })))
                 .then(Commands.literal("batch")
                         .then(Commands.argument("target", EntityArgument.entity())
-                                .then(Commands.argument("count", IntegerArgument.integer(1, 256)).executes(context -> {
+                                .then(Commands.argument("count", IntegerArgumentType.integer(1, 256)).executes(context -> {
                                     Entity target = EntityArgument.getEntity(context, "target");
-                                    int count = IntegerArgument.getInteger(context, "count");
+                                    int count = IntegerArgumentType.getInteger(context, "count");
                                     NameTags.attach(target, commandId("batch"), mosaic(target, count));
                                     return count;
                                 }))))
@@ -184,7 +184,7 @@ public final class NameTagCommands {
     }
 
     private static DisplayGroup badge(Entity host) {
-        var title = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, host.level());
+        var title = new Display.TextDisplay(EntityType.TEXT_DISPLAY, host.level());
         title.setText(Component.literal("收藏家"));
         title.setBillboardConstraints(Display.BillboardConstraints.CENTER);
         return DisplayGroup.builder()
@@ -227,7 +227,7 @@ public final class NameTagCommands {
     }
 
     private static Display.ItemDisplay icon(Entity host, Item item, float x) {
-        var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, host.level());
+        var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, host.level());
         icon.setItemStack(new ItemStack(item));
         icon.setItemTransform(ItemDisplayContext.GUI);
         position(icon, x, 0.12F, 0.25F);
@@ -235,7 +235,7 @@ public final class NameTagCommands {
     }
 
     private static Display.BlockDisplay cube(Entity host, Block block, float x, float y, float size) {
-        var cube = new Display.BlockDisplay(EntityTypes.BLOCK_DISPLAY, host.level());
+        var cube = new Display.BlockDisplay(EntityType.BLOCK_DISPLAY, host.level());
         cube.setBlockState(block.defaultBlockState());
         position(cube, x, y, size);
         return cube;

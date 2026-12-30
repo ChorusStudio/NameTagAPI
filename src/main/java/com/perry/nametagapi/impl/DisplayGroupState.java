@@ -6,7 +6,6 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
@@ -23,8 +22,8 @@ final class DisplayGroupState {
         final UUID uuid = UUID.randomUUID();
         int users;
 
-        Identity(Level level) {
-            this.id = level.getNextEntityId();
+        Identity() {
+            this.id = NameTagRegistry.nextEntityId();
             NameTagRegistry.registerFakeId(this.id);
         }
     }
@@ -32,9 +31,9 @@ final class DisplayGroupState {
     static final class Identities {
         private Map<Key, Identity> entries;
 
-        Identity acquire(Key key, Level level) {
+        Identity acquire(Key key) {
             if (this.entries == null) this.entries = new HashMap<>();
-            Identity identity = this.entries.computeIfAbsent(key, ignored -> new Identity(level));
+            Identity identity = this.entries.computeIfAbsent(key, ignored -> new Identity());
             identity.users++;
             return identity;
         }
@@ -78,10 +77,10 @@ final class DisplayGroupState {
         DisplaySource previousSource;
         boolean queued;
 
-        Member(DisplayPart part, Level level) {
+        Member(DisplayPart part) {
             this.key = new Key(part.key(), part.display().getType());
             this.source = DisplaySource.of(part.display());
-            this.identity = identities.acquire(this.key, level);
+            this.identity = identities.acquire(this.key);
             this.source.subscribe(this);
         }
 
@@ -113,10 +112,10 @@ final class DisplayGroupState {
     }
 
     /** 在固定组构造或业务回调边界完成列表及 key 校验。 */
-    void initialize(List<DisplayPart> parts, Level level) {
+    void initialize(List<DisplayPart> parts) {
         this.ordered.ensureCapacity(parts.size());
         for (DisplayPart part : parts) {
-            Member member = new Member(part, level);
+            Member member = new Member(part);
             this.byKey.put(part.key(), member);
             this.ordered.add(member);
         }

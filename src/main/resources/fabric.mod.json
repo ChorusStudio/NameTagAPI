@@ -13,13 +13,14 @@
       "com.perry.nametagapi.NameTagAPI"
     ]
   },
+  "accessWidener": "nametagapi.accesswidener",
   "mixins": [
     "nametagapi.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "fabric-api": "*",
-    "java": ">=25",
+    "java": ">=21",
     "minecraft": "~${minecraft_version}"
   }
 }

@@ -213,7 +213,7 @@ public final class NameTagRegistry {
         }
     }
 
-    /** 重生时玩家对象变了，但 26.4.1 的 PlayerList.respawn 会复用原 entity id。 */
+    /** 重生时玩家对象变了，但 1.21.11 的 PlayerList.respawn 会复用原 entity id。 */
     public static void carryOver(ServerPlayer oldPlayer, ServerPlayer newPlayer) {
         transfer(oldPlayer, newPlayer);
     }
@@ -511,7 +511,7 @@ public final class NameTagRegistry {
                 throw new IllegalStateException("不同的活动实体使用了同一 entity id: " + id);
             }
         }
-        return HOLDERS.computeIfAbsent(id, _ -> new NameTagHolder(entity));
+        return HOLDERS.computeIfAbsent(id, ignored -> new NameTagHolder(entity));
     }
 
     static NameTagHolder holderFor(int entityId) {
@@ -520,6 +520,11 @@ public final class NameTagRegistry {
 
     static boolean isFakeId(int id) {
         return FAKE_IDS.contains(id);
+    }
+
+    // 1.21.11 的 Entity 构造器从全局计数器分配 ID，所有虚拟实体也共用这一序列。
+    static int nextEntityId() {
+        return EntityAccessor.nametagapi$entityCounter().incrementAndGet();
     }
 
     static void registerFakeId(int id) {
@@ -546,7 +551,7 @@ public final class NameTagRegistry {
         ServerLevel level = player.level();
         ChunkPos pos = host.chunkPosition();
         return level.getEntity(host.getId()) == host
-                && level.getChunkSource().chunkMap.isChunkTracked(player, pos.x(), pos.z())
+                && level.getChunkSource().chunkMap.isChunkTracked(player, pos.x, pos.z)
                 && !pairingBlocked(host, player) && host.broadcastToPlayer(player);
     }
 

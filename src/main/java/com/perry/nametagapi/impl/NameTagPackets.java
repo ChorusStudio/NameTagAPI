@@ -13,8 +13,7 @@ import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.world.entity.EntityEvent;
 import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.EntityTypes;
-import net.minecraft.world.entity.PositionPath;
+import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
@@ -26,7 +25,7 @@ public final class NameTagPackets {
     }
 
     public static ClientboundAddEntityPacket addDisplay(int id, UUID uuid, Vec3 at) {
-        return addDisplay(id, uuid, EntityTypes.TEXT_DISPLAY, at, 0, 0);
+        return addDisplay(id, uuid, EntityType.TEXT_DISPLAY, at, 0, 0);
     }
 
     static ClientboundAddEntityPacket addDisplay(int id, UUID uuid, EntityType<?> type, Vec3 at,
@@ -41,11 +40,11 @@ public final class NameTagPackets {
     // 空的 TextDisplay 用作共享坐标锚点。它本身不是乘客，必须在正确的位置生成。
     static ClientboundAddEntityPacket addAnchor(int id, UUID uuid, Vec3 at) {
         return new ClientboundAddEntityPacket(id, uuid, at.x, at.y, at.z,
-                0, 0, EntityTypes.TEXT_DISPLAY, 0, Vec3.ZERO, 0);
+                0, 0, EntityType.TEXT_DISPLAY, 0, Vec3.ZERO, 0);
     }
 
     static ClientboundEntityPositionSyncPacket moveAnchor(int id, Vec3 at) {
-        return new ClientboundEntityPositionSyncPacket(id, PositionPath.of(at), 0, 0, 0, false);
+        return new ClientboundEntityPositionSyncPacket(id, new PositionMoveRotation(at, Vec3.ZERO, 0, 0), false);
     }
 
     public static ClientboundRemoveEntitiesPacket removeEntities(int... ids) {

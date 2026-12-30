@@ -350,7 +350,7 @@ final class NameTagHolder {
             if (anchored) {
                 if (!position) {
                     if (anchor == null) {
-                        anchor = new VirtualTextDisplay(level);
+                        anchor = new VirtualTextDisplay();
                         NameTagRegistry.registerFakeId(anchor.id);
                     }
                     outgoing.add(NameTagPackets.addAnchor(anchor.id, anchor.uuid, base));
@@ -440,7 +440,7 @@ final class NameTagHolder {
                     for (int i = outgoing.size() - 1; i >= sent; --i) {
                         var packet = outgoing.get(i);
                         if (packet instanceof ClientboundAddEntityPacket add) live.remove(add.getId());
-                        if (packet instanceof ClientboundRemoveEntitiesPacket remove) live.addAll(remove.entityIds());
+                        if (packet instanceof ClientboundRemoveEntitiesPacket remove) live.addAll(remove.getEntityIds());
                     }
                 }
                 if (!live.isEmpty()) NameTagRegistry.cleanup(connection, level, live.toIntArray());
@@ -460,7 +460,7 @@ final class NameTagHolder {
                 var live = liveIds();
                 for (var packet : packets) {
                     if (packet instanceof ClientboundAddEntityPacket add) live.add(add.getId());
-                    if (packet instanceof ClientboundRemoveEntitiesPacket remove) live.addAll(remove.entityIds());
+                    if (packet instanceof ClientboundRemoveEntitiesPacket remove) live.addAll(remove.getEntityIds());
                 }
                 if (!live.isEmpty()) NameTagRegistry.deferCleanup(connection, level, live.toIntArray());
             }

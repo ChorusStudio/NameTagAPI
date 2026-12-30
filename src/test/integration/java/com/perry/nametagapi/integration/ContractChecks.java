@@ -23,7 +23,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -70,7 +70,7 @@ final class ContractChecks {
         var b = new Probe(level, "ReaderB");
         NameTags.attach(host, LABEL, (entity, viewer) ->
                 Component.literal(entity == host && viewer == a.player ? "A" : "B"));
-        var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
         NameTags.attach(host, GROUP, icon);
         a.pair(host);
         b.pair(host);
@@ -98,12 +98,12 @@ final class ContractChecks {
     private static void borrowedParts(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
         var p = new Probe(level, "Borrow");
-        var first = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
-        var second = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var first = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
+        var second = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         first.setText(Component.literal("first"));
         second.setText(Component.literal("second"));
         var parts = new ArrayList<>(List.of(new DisplayPart("a", first), new DisplayPart("b", second)));
-        NameTags.attach(host, GROUP, (DisplayTag) (_, _) -> parts);
+        NameTags.attach(host, GROUP, (DisplayTag) (ignoredHost, ignoredViewer) -> parts);
         p.pair(host);
         step(level);
         var original = NameTags.visible(host, p.player).get(GROUP);
@@ -165,7 +165,7 @@ final class ContractChecks {
                 && value(a.metadata(id), TextDisplayAccessor.text()).getString().equals("line"), "refresh plus opacity");
         a.reset();
         NameTags.attach(host, GROUP, DisplayGroup.builder().priority(10).height(0.5)
-                .part("lower", new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level)).build());
+                .part("lower", new Display.TextDisplay(EntityType.TEXT_DISPLAY, level)).build());
         step(level);
         var moved = a.metadata(id);
         check(moved.packedItems().size() == 2 && value(moved, DisplayAccessor.height()) == 0.8f
@@ -179,7 +179,7 @@ final class ContractChecks {
         a.reset();
         step(level);
         check(a.sends == 0, "stale text delta");
-        NameTags.attach(host, LABEL, new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level));
+        NameTags.attach(host, LABEL, new Display.TextDisplay(EntityType.TEXT_DISPLAY, level));
         step(level);
         a.reset();
         NameTags.attach(host, LABEL, line);
@@ -312,8 +312,8 @@ final class ContractChecks {
     private static void redraw(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
         var probe = new Probe(level, "Drawing");
-        var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
-        var title = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
+        var title = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var stack = new ItemStack(Items.DIAMOND, 3);
         icon.setItemStack(stack);
         var drawing = new ArrayList<Display>(List.of(icon, title));
@@ -357,11 +357,11 @@ final class ContractChecks {
         var host = new ArmorStand(level, 0, 64, 0);
         var a = new Probe(level, "SnapshotA");
         var b = new Probe(level, "SnapshotB");
-        var title = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
-        var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var title = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
+        var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
         boolean[] enabled = {false};
         var group = DisplayGroup.builder().part("title", title).part("icon", icon)
-                .visibleWhen((_, player) -> player == a.player || enabled[0]).height(0.4).build();
+                .visibleWhen((ignored, player) -> player == a.player || enabled[0]).height(0.4).build();
         int[] calls = {0};
         var label = new TextTag() {
             @Override public Component content(Entity entity, ServerPlayer viewer) {
@@ -430,7 +430,7 @@ final class ContractChecks {
         var a = new Probe(level, "SlotsA");
         var b = new Probe(level, "SlotsB");
         var late = new Probe(level, "SlotsLate");
-        var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
         NameTags.attach(host, GROUP, icon);
         NameTags.attach(host, LABEL, Component.literal("keep"));
         a.pair(host);
@@ -484,7 +484,7 @@ final class ContractChecks {
         var other = new ArmorStand(level, 0, 64, 0);
         var a = new Probe(level, "ErrorA");
         var b = new Probe(level, "ErrorB");
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var part = new DisplayPart("icon", template);
         int[] fault = {0};
         NameTags.attach(other, LABEL, Component.literal("other"));
@@ -527,7 +527,7 @@ final class ContractChecks {
             check(member(host, a, LABEL).lift() == 0.8f && NameTags.tags(other).containsKey(LABEL) == (cause != 3),
                     "interval-zero recovery or accepted write before callback failure");
         }
-        NameTags.attach(host, GROUP, (TextTag) (_, player) -> {
+        NameTags.attach(host, GROUP, (TextTag) (ignored, player) -> {
             if (player == a.player) throw new IllegalStateException("content test");
             return Component.literal("visible");
         });
@@ -540,12 +540,12 @@ final class ContractChecks {
 
     private static void interpolation(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
-        var x = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
-        var y = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var x = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
+        var y = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var a = new Probe(level, "SameSource");
         var b = new Probe(level, "ChangeSource");
         var c = new Probe(level, "NewSource");
-        NameTags.attach(host, GROUP, (DisplayTag) (_, viewer) ->
+        NameTags.attach(host, GROUP, (DisplayTag) (ignored, viewer) ->
                 List.of(new DisplayPart("main", viewer == a.player ? x : y)));
         a.pair(host);
         b.pair(host);
@@ -588,7 +588,7 @@ final class ContractChecks {
 
     private static void translation(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
-        var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var template = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var a = new Probe(level, "LiftA");
         var b = new Probe(level, "LiftB");
         double[] height = {0};
@@ -629,8 +629,8 @@ final class ContractChecks {
 
     private static void freeze(ServerLevel level) {
         var host = new ArmorStand(level, 0, 64, 0);
-        var x = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
-        var y = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var x = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
+        var y = new Display.TextDisplay(EntityType.TEXT_DISPLAY, level);
         var a = new Probe(level, "FrozenA");
         var b = new Probe(level, "FrozenB");
         int[] calls = {0};

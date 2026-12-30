@@ -59,25 +59,7 @@ if (!host.isInvisibleTo(viewer)) {
 
 下游只依赖 `com.perry.nametagapi.api` 包。在宿主所属的服务端线程调用 API、查询快照和修改模板。同步和回收由框架驱动，无需自行调用 `tick`。包外的注册表、发包工具和配置即使声明为 `public`，也不承诺兼容。
 
-本分支面向 Minecraft 26.4.1 和 Java 25。服务端安装匹配版本的 Fabric Loader、Fabric API 和 NameTagAPI。开发时可在本仓库执行 `./gradlew publishToMavenLocal`，再在使用 Fabric Loom 的下游项目中声明本地依赖。Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。
-
-```kotlin
-repositories { mavenLocal() }
-
-dependencies {
-    minecraft("com.mojang:minecraft:26.4.1")
-    implementation("net.fabricmc:fabric-loader:0.20.1")
-    implementation("net.fabricmc.fabric-api:fabric-api:0.170.0+26.4.1")
-    implementation("com.perry:NameTagAPI:2.0.0+26.4.1")
-}
-```
-
-在服务端模组的 `fabric.mod.json` 的 `depends` 中加入 `"nametagapi": ">=2.0.0 <3.0.0"`。旧调用者需要先限制在 1.x。升级或回退时，同步切换依赖和下游模组。
-
-<details>
-<summary>1.21.11 移植版的目标配置（Java 21）</summary>
-
-此配置要求从对应的 1.21.11 移植源码发布本地制品，不能直接使用本分支的 26.4.1 JAR。下游使用 Fabric Loom Remap 和 Mojang 映射，保留传递访问加宽以调用 Display 的 setter。示例中的实体常量类改为 `EntityType`。
+本分支面向 Minecraft 1.21.11 和 Java 21。服务端安装匹配版本的 Fabric Loader、Fabric API 和 NameTagAPI。开发时可在本仓库执行 `./gradlew publishToMavenLocal`，再在下游项目中声明本地依赖。以下示例使用 Fabric Loom 1.16.2（`fabric-loom`）和 Mojang 映射。Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。
 
 ```kotlin
 repositories { mavenLocal() }
@@ -91,7 +73,9 @@ dependencies {
 }
 ```
 
-</details>
+在服务端模组的 `fabric.mod.json` 的 `depends` 中加入 `"nametagapi": ">=2.0.0 <3.0.0"`。旧调用者需要先限制在 1.x。升级或回退时，同步切换依赖和下游模组。
+
+请保留 Loom 的传递访问加宽（transitive access wideners），以便直接调用 Display 的 setter。
 
 ## 控制可见性和更新频率
 
@@ -112,7 +96,7 @@ NameTags.attach(host, id, name)
 把原版 Display 当作模板，无需将它加入世界。用普通 setter 更新模板时，名牌会自动同步。若模板已入世，原版仍独立管理它。
 
 ```java
-var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, host.level());
+var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, host.level());
 icon.setItemStack(new ItemStack(Items.EMERALD));
 NameTags.attach(host, id, icon);
 // 之后换成钻石
@@ -126,11 +110,11 @@ icon.setItemStack(new ItemStack(Items.DIAMOND));
 一个实体上的每个 ID 占一个排列位置，称为槽。要给一组模板指定成员名、整组可见性或高度，用 `DisplayGroup.builder()`。下面是独立示例，文字和物品共用一个槽。
 
 ```java
-var title = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, host.level());
+var title = new Display.TextDisplay(EntityType.TEXT_DISPLAY, host.level());
 title.setText(Component.literal("商人"));
 title.setBillboardConstraints(Display.BillboardConstraints.CENTER);
 
-var icon = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, host.level());
+var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, host.level());
 icon.setItemStack(new ItemStack(Items.EMERALD));
 icon.setItemTransform(ItemDisplayContext.GUI);
 icon.setBillboardConstraints(Display.BillboardConstraints.CENTER);
@@ -270,4 +254,4 @@ icon.setTransformation(new Transformation(
 
 ## 验证
 
-使用 JDK 25，执行 `./gradlew build` 生成服务端 JAR。已有接受 Minecraft EULA 的 `run/eula.txt` 时，可另行执行 `./gradlew runIntegrationServer`。测试服仅监听本机，使用 `build/integration-server` 下的独立世界，完成后自动退出。模拟连接的发包检查不能验证实际客户端的动画、裁剪和座位显示。
+执行 `./gradlew build` 生成适用于 Java 21 的服务端 JAR。仓库已指定 Gradle 守护进程使用 JDK 21。已有接受 Minecraft EULA 的 `run/eula.txt` 时，可另行执行 `./gradlew runIntegrationServer`。测试服使用 Java 21，仅监听本机，使用 `build/integration-server-1.21.11` 下的独立世界，完成后自动退出。模拟连接的发包检查不能验证实际客户端的动画、裁剪和座位显示。

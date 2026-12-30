@@ -185,7 +185,7 @@ public final class DisplaySource {
         }
         // 新绑定和首次显示由组的结构变化直接处理。持续绑定只遍历本轮确有差分的成员。
         if (!first && (this.rotated || !this.changes.isEmpty())) {
-            this.listeners.forEach((member, _) -> member.run());
+            this.listeners.forEach((member, ignored) -> member.run());
         }
     }
 
