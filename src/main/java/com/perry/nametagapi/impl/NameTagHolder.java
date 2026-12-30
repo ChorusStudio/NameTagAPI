@@ -124,8 +124,13 @@ final class NameTagHolder {
     }
 
     void collect() {
-        // 先完成快照，再清理可能触发出站回调的失效关系。addAll 会额外复制一份数组。
-        for (Viewer viewer : viewers.values()) round.add(viewer);
+        boolean invalid = false;
+        for (Viewer viewer : viewers.values()) {
+            round.add(viewer);
+            invalid |= !viewer.valid();
+        }
+        // 撤下包可能触发重新配对，只在快照完成后清理失效关系。
+        if (!invalid) return;
         for (int i = 0; i < round.size(); i++) {
             Viewer viewer = round.get(i);
             if (!viewer.removed && !viewer.valid()) removeObserver(viewer.player, true);

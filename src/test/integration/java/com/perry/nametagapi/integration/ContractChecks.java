@@ -45,6 +45,7 @@ final class ContractChecks {
     static void run(ServerLevel level) {
         snapshots(level);
         slotChanges(level);
+        rejoinDuringCleanup(level);
         personalText(level);
         redraw(level);
         callbackFailure(level);
@@ -266,6 +267,34 @@ final class ContractChecks {
         NameTags.attach(host, LABEL, Component.literal("new"));
         step(level);
         check(member(host, a, LABEL).entityId() != keep, "reattached text reused retired identity");
+        clear(host);
+    }
+
+    private static void rejoinDuringCleanup(ServerLevel level) {
+        var host = new ArmorStand(level, 0, 64, 0);
+        var first = new Probe(level, "Expired");
+        var second = new Probe(level, "Rejoined");
+        NameTags.attach(host, LABEL, Component.literal("tracked"));
+        first.pair(host);
+        second.pair(host);
+        step(level);
+        first.reset();
+        second.reset();
+        var connection = first.player.connection;
+        first.player.connection = null;
+        first.afterSend = () -> {
+            NameTagRegistry.onStopTracking(host, second.player);
+            second.pair(host);
+        };
+        try {
+            step(level);
+        } finally {
+            first.player.connection = connection;
+        }
+        check(first.removed() == 1 && second.removed() == 1 && second.count(ClientboundAddEntityPacket.class) == 0,
+                "cleanup did not preserve the original tracking snapshot");
+        step(level);
+        check(second.count(ClientboundAddEntityPacket.class) == 1, "rejoined viewer lost during cleanup");
         clear(host);
     }
 
