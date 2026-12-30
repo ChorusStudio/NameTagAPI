@@ -223,8 +223,8 @@ final class NameTagHolder {
         NameTagSlot.View[] views;
         int viewCount;
         final PassengerTree tree = new PassengerTree();
-        ArrayList<NameTagSlot.View> committed = new ArrayList<>();
-        ArrayList<NameTagSlot.View> target = new ArrayList<>();
+        ArrayList<NameTagSlot.View> committed = new ArrayList<>(2);
+        ArrayList<NameTagSlot.View> target = new ArrayList<>(2);
         int[] ids = EMPTY;
         int[] direct = EMPTY;
         boolean position;
