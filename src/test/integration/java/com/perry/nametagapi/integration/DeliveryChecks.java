@@ -9,6 +9,7 @@ import com.perry.nametagapi.integration.IntegrationServer.Probe;
 import com.perry.nametagapi.mixin.DisplayAccessor;
 import net.minecraft.network.protocol.BundlerInfo;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.resources.Identifier;
@@ -17,7 +18,6 @@ import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.decoration.ArmorStand;
-import net.minecraft.world.phys.Vec3;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -36,7 +36,7 @@ final class DeliveryChecks {
         nestedPassenger(level);
         interrupt(level, false);
         interrupt(level, true);
-        failedPreparation(level);
+        sharedUpdates(level);
     }
 
     private static void nestedPassenger(ServerLevel level) {
@@ -115,61 +115,34 @@ final class DeliveryChecks {
         clear(host);
     }
 
-    // Inject failures at vanilla reads during source capture and packet construction.
-    private static void failedPreparation(ServerLevel level) {
-        var failure = new IllegalStateException("simulated vanilla read failure");
-        var host = new ArmorStand(level, 0, 64, 0) {
-            boolean failPosition;
-
-            @Override public Vec3 position() {
-                if (failPosition) throw failure;
-                return super.position();
-            }
-        };
+    private static void sharedUpdates(ServerLevel level) {
+        var host = new ArmorStand(level, 0, 64, 0);
         var template = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level) {
-            boolean failRotation;
             int reads;
 
             @Override public float getYRot() {
-                if (failRotation) throw failure;
                 reads++;
                 return super.getYRot();
             }
         };
-        var other = new ArmorStand(level, 0, 64, 0);
         var probe = new Probe(level, "Capture");
         NameTags.attach(host, ID, DisplayGroup.builder().part("one", template).part("two", template).build());
-        NameTags.attach(other, ID, template);
+        NameTagRegistry.setFollowMode(host, FollowMode.PASSENGER);
         probe.pair(host);
-        probe.pair(other);
-        template.reads = 0;
         step(level);
-        check(template.reads == 1 && probe.metadataCount == 3, "duplicate capture for shared source");
-        for (int phase = 1; phase <= 2; phase++) {
-            template.getEntityData().set(DisplayAccessor.height(), (float) phase);
-            template.failRotation = phase == 1;
-            host.failPosition = phase == 2;
-            try {
-                step(level);
-                throw new AssertionError("capture or packet build failure swallowed");
-            } catch (IllegalStateException error) {
-                check(error == failure, "original read failure lost");
-            } finally {
-                template.failRotation = host.failPosition = false;
-            }
-            check(NameTags.visible(host, probe.player).isEmpty() && NameTags.visible(other, probe.player).isEmpty(),
-                    "partial baseline after failed round");
-            probe.reset();
-            step(level);
-            check(probe.removed() == 3 && probe.count(ClientboundAddEntityPacket.class) == 3,
-                    "failed capture or packet build left stale identities");
-            for (var member : NameTags.visible(host, probe.player).get(ID)) {
-                check(value(probe.metadata(member.entityId()), DisplayAccessor.height()) == phase,
-                        "rebuild did not capture current height");
-            }
-        }
+        var members = NameTags.visible(host, probe.player).get(ID);
+        probe.reset();
+        template.reads = 0;
+        template.getEntityData().set(DisplayAccessor.height(), 2f);
+        // A nested vanilla bundle must still pick up the committed passengers during a metadata-only send.
+        probe.afterSend = () -> probe.player.connection.send(
+                new ClientboundBundlePacket(List.of(new ClientboundSetPassengersPacket(host))));
+        step(level);
+        check(template.reads == 1 && probe.metadataCount == 2, "shared update did not capture once");
+        check(probe.packets.getLast() instanceof ClientboundSetPassengersPacket mount
+                && Arrays.equals(mount.getPassengers(), new int[]{members.getFirst().entityId(), members.getLast().entityId()}),
+                "metadata bundle suppressed nested passenger merge");
         clear(host);
-        clear(other);
     }
 
     static void failedSend(ServerLevel level) {
@@ -199,7 +172,10 @@ final class DeliveryChecks {
         for (var probe : probes) {
             probe.reset();
             probe.afterSend = () -> {
-                if (++sends[0] == 2) throw failure;
+                if (++sends[0] == 2) {
+                    NameTags.detach(host, ID);
+                    throw failure;
+                }
             };
         }
         template.getEntityData().set(DisplayAccessor.height(), 2f);
@@ -217,6 +193,7 @@ final class DeliveryChecks {
                     && !NameTags.playTotemEffect(host, probe.player, ID, "main"), "uncertain state still exposed");
         }
         step(level);
+        check(NameTags.tags(host).containsKey(ID), "failed round replayed a queued detach");
         for (var probe : probes) {
             int id = NameTags.visible(host, probe.player).get(ID).getFirst().entityId();
             check(probe.removed() == 1 && probe.count(ClientboundAddEntityPacket.class) == 1

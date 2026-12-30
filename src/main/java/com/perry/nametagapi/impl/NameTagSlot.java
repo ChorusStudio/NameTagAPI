@@ -15,6 +15,8 @@ import net.minecraft.world.entity.EntityTypes;
 
 import java.util.*;
 
+import static com.perry.nametagapi.impl.VirtualTextDisplay.*;
+
 /** 槽的生命周期从首次挂载到摘除。替换定义保留槽，身份仅由实际使用它的视图持有。 */
 final class NameTagSlot {
     final Identifier id;
@@ -73,7 +75,7 @@ final class NameTagSlot {
         private Component text;
         private int interval;
         private int intervalRefreshAt;
-        private boolean textChanged;
+        private int changes;
         private byte flags;
         private byte opacity;
         private int background;
@@ -89,7 +91,20 @@ final class NameTagSlot {
 
         boolean prepare(Entity host, ServerPlayer player, int tick) {
             boolean replaced = current != tag;
-            boolean forced = refresh || replaced;
+            if (tag instanceof DisplayGroup definition) {
+                // 固定组在构建时已校验高度。可见性仍逐人逐轮判断，布局只在首次绑定或替换时读取。
+                if (replaced) {
+                    priority = definition.priority(player);
+                    height = Math.max(NameTagConfig.MIN_LINE_HEIGHT, definition.lineHeight(player));
+                    if (fixedDefinition != definition) {
+                        if (fixed == null || !fixed.reuse(definition.parts())) fixed = create(definition.parts(), host);
+                        fixedDefinition = definition;
+                    }
+                }
+                return select(fixed);
+            }
+            // 替换定义需要重新求值。只有初显和显式刷新才无条件发送文字。
+            boolean forceText = refresh || !textBound;
             String step = "priority";
             List<DisplayPart> parts = null;
             Component value = null;
@@ -105,7 +120,7 @@ final class NameTagSlot {
                     if (interval < 0) throw new IllegalArgumentException("interval " + interval);
                     intervalRefreshAt = tick + 20;
                 }
-                boolean due = forced || interval > 0 && tick % interval == 0;
+                boolean due = replaced || refresh || interval > 0 && tick % interval == 0;
                 if (tag instanceof TextTag line) {
                     if (due) {
                         step = "content";
@@ -121,14 +136,24 @@ final class NameTagSlot {
                     int color = VirtualTextDisplay.backgroundOrDefault(line.backgroundColor(player));
                     step = "textOpacity";
                     byte alpha = line.textOpacity(player);
-                    textChanged = forced || flags != style || background != color || opacity != alpha;
+                    changes = textBound ? 0 : ALL;
+                    if (flags != style) changes |= FLAGS;
+                    if (background != color) changes |= BACKGROUND;
+                    if (opacity != alpha) changes |= OPACITY;
                     flags = style;
                     background = color;
                     opacity = alpha;
-                } else if (due && !(tag instanceof DisplayGroup)) {
+                } else if (due) {
                     step = "parts";
-                    parts = List.copyOf(((DisplayTag) tag).parts(host, player));
-                    if (parts.size() > 1) {
+                    parts = ((DisplayTag) tag).parts(host, player);
+                    // reuse 按下标比较。顺序访问列表先转一次，避免逐项查找。
+                    if (!(parts instanceof RandomAccess)) parts = List.copyOf(parts);
+                    if (group != null && !(current instanceof DisplayGroup) && group.reuse(parts)) {
+                        return select(group);
+                    }
+                    if (parts.size() == 1) {
+                        Objects.requireNonNull(parts.getFirst());
+                    } else if (parts.size() > 1) {
                         Set<String> keys = HashSet.newHashSet(parts.size());
                         for (DisplayPart part : parts) {
                             if (!keys.add(part.key())) throw new IllegalArgumentException("Duplicate key " + part.key());
@@ -141,27 +166,22 @@ final class NameTagSlot {
             }
 
             if (tag instanceof TextTag) {
-                if (value != null && (forced || !value.equals(text))) {
+                if (value != null && (forceText || !value.equals(text))) {
                     text = DisplaySource.copyText(value);
-                    textChanged = true;
+                    changes |= TEXT;
                 }
                 if (textDisplay == null) {
                     textDisplay = new VirtualTextDisplay((ServerLevel) host.level());
                     NameTagRegistry.registerFakeId(textDisplay.id);
                 }
                 if (!textBound) textUsers++;
-                target = null;
-            } else if (tag instanceof DisplayGroup definition) {
-                if (fixedDefinition != definition) {
-                    if (fixed == null || !fixed.reuse(definition.parts())) fixed = create(definition.parts(), host);
-                    fixedDefinition = definition;
-                }
-                target = fixed;
-            } else if (parts != null && (group == null || current instanceof DisplayGroup || !group.reuse(parts))) {
-                target = create(parts, host);
-            } else {
-                target = group;
+                return select(null);
             }
+            return select(parts == null ? group : create(parts, host));
+        }
+
+        private boolean select(DisplayGroupState next) {
+            target = next;
             if (target != null && target != group) target.retain();
             current = tag;
             selected = true;
@@ -170,7 +190,7 @@ final class NameTagSlot {
 
         boolean layout(Entity host, ServerPlayer player, double cursor) {
             nextLift = (float) cursor;
-            if (target == null && lift != nextLift) textChanged = true;
+            if (target == null && lift != nextLift) changes |= LIFT;
             if (Float.isFinite(nextLift) && Float.isFinite((float) (cursor + height))) return true;
             warn(host, player, "lineHeight", new IllegalArgumentException("Non-finite cumulative lift"));
             selected = false;
@@ -183,7 +203,7 @@ final class NameTagSlot {
 
         boolean needsAppend() {
             // 原生 Display 的最终变化在所有布局完成之后才采集。
-            return target != null || !textBound || textChanged;
+            return target != null || changes != 0;
         }
 
         void collectRemoved(IntArrayList removed) {
@@ -195,8 +215,8 @@ final class NameTagSlot {
         boolean append(List<Packet<? super ClientGamePacketListener>> out, Entity host) {
             if (target != null) return target.sync(out, host.position(), nextLift, lift, group);
             if (!textBound) out.add(NameTagPackets.addDisplay(textDisplay.id, textDisplay.uuid, host.position()));
-            if (textChanged) {
-                out.add(textDisplay.dataPacket(text, nextLift, flags, background, opacity));
+            if (changes != 0) {
+                out.add(textDisplay.dataPacket(text, nextLift, flags, background, opacity, changes));
             }
             return !textBound;
         }

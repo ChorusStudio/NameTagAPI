@@ -29,8 +29,34 @@ public final class NameTagRegistry {
     private static final Set<Integer> FAKE_IDS = ConcurrentHashMap.newKeySet();
     private static final List<NameTagHolder> ROUND = new ArrayList<>();
     private static final Deque<Cleanup> RETRY = new ArrayDeque<>();
-    private static boolean settling;
-    private static boolean evaluating;
+    private enum Phase { IDLE, SETTLING, APPLYING }
+    private static Phase phase = Phase.IDLE;
+    private static boolean sendingEffect;
+
+    private sealed interface Mutation {
+        Entity host();
+        void apply();
+        Mutation redirect(Entity host);
+    }
+
+    private record Attach(Entity host, Identifier id, Tag tag) implements Mutation {
+        public void apply() { attachNow(host, id, tag); }
+        public Mutation redirect(Entity target) { return new Attach(target, id, tag); }
+    }
+
+    private record Detach(Entity host, Identifier id) implements Mutation {
+        public void apply() { detachNow(host, id); }
+        public Mutation redirect(Entity target) { return new Detach(target, id); }
+    }
+
+    private record Refresh(Entity host, Identifier id) implements Mutation {
+        public void apply() { invalidateTagNow(host, id); }
+        public Mutation redirect(Entity target) { return new Refresh(target, id); }
+    }
+
+    // 每次只消费交换前的一批。首次挂载查询追踪者时，其他 Mod 仍可能回调本 API。
+    private static Deque<Mutation> pending = new ArrayDeque<>();
+    private static Deque<Mutation> applying = new ArrayDeque<>();
 
     private NameTagRegistry() {}
 
@@ -39,18 +65,61 @@ public final class NameTagRegistry {
         return holder != null && holder.host == host ? holder : null;
     }
 
-    private static void checkMutation(Entity host) {
-        checkThread(serverLevel(host));
-        if (settling) throw new IllegalStateException("Cannot change tags or play effects during settlement");
+    private static boolean defer() {
+        return phase != Phase.IDLE || !pending.isEmpty();
+    }
+
+    private static void enqueue(Mutation mutation) {
+        pending.addLast(mutation);
+        // 上批重入的请求优先于后来的普通写入，普通写入仍在返回前完成。
+        if (phase == Phase.IDLE) applyPending();
+    }
+
+    private static void applyPending() {
+        if (pending.isEmpty()) return;
+        phase = Phase.APPLYING;
+        Deque<Mutation> batch = pending;
+        pending = applying;
+        applying = batch;
+        try {
+            while (!batch.isEmpty()) batch.removeFirst().apply();
+        } catch (RuntimeException | Error failure) {
+            batch.clear();
+            pending.clear();
+            throw failure;
+        } finally {
+            phase = Phase.IDLE;
+        }
+    }
+
+    private static void redirect(Deque<Mutation> queue, Entity from, Entity to) {
+        for (int n = queue.size(); n > 0; --n) {
+            Mutation change = queue.removeFirst();
+            if (change.host() != from) queue.addLast(change);
+            else if (to != null) queue.addLast(change.redirect(to));
+        }
+    }
+
+    private static void redirect(Entity from, Entity to) {
+        redirect(applying, from, to);
+        redirect(pending, from, to);
     }
 
     public static void attach(Entity host, Identifier id, Tag tag) {
-        checkMutation(host);
+        checkThread(serverLevel(host));
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(tag, "tag");
         if (tag instanceof TextTag && tag instanceof DisplayTag) {
             throw new IllegalArgumentException("Tag implements both TextTag and DisplayTag");
         }
+        if (defer()) {
+            if (!removed(host)) enqueue(new Attach(host, id, tag));
+        } else {
+            attachNow(host, id, tag);
+        }
+    }
+
+    private static void attachNow(Entity host, Identifier id, Tag tag) {
         if (removed(host)) {
             NameTagAPI.LOGGER.debug("Ignoring tag {} for removed host #{}", id, host.getId());
             return;
@@ -62,8 +131,13 @@ public final class NameTagRegistry {
     }
 
     public static void detach(Entity host, Identifier id) {
-        checkMutation(host);
+        checkThread(serverLevel(host));
         Objects.requireNonNull(id, "id");
+        if (defer()) enqueue(new Detach(host, id));
+        else detachNow(host, id);
+    }
+
+    private static void detachNow(Entity host, Identifier id) {
         NameTagHolder holder = find(host);
         if (holder == null) return;
         holder.detach(id);
@@ -71,7 +145,7 @@ public final class NameTagRegistry {
     }
 
     public static void clear(Entity host) {
-        checkMutation(host);
+        checkAdminMutation(host);
         NameTagHolder holder = find(host);
         if (holder == null) return;
         for (var id : List.copyOf(holder.slots.keySet())) holder.detach(id);
@@ -79,16 +153,26 @@ public final class NameTagRegistry {
     }
 
     public static void setFollowMode(Entity host, FollowMode mode) {
-        checkMutation(host);
+        checkAdminMutation(host);
         Objects.requireNonNull(mode, "mode");
         NameTagHolder holder = find(host);
         if (holder != null && !holder.slots.isEmpty()) holder.followMode = mode;
     }
 
+    private static void checkAdminMutation(Entity host) {
+        checkThread(serverLevel(host));
+        if (phase != Phase.IDLE) throw new IllegalStateException("Cannot run global tag commands during settlement");
+        applyPending();
+    }
+
     public static void invalidateTag(Entity host, Identifier id) {
         checkThread(serverLevel(host));
         Objects.requireNonNull(id, "id");
-        if (evaluating) throw new IllegalStateException("Cannot invalidate tags from a tag callback");
+        if (defer()) enqueue(new Refresh(host, id));
+        else invalidateTagNow(host, id);
+    }
+
+    private static void invalidateTagNow(Entity host, Identifier id) {
         NameTagHolder holder = find(host);
         if (holder == null) return;
         NameTagSlot slot = holder.slots.get(id);
@@ -97,7 +181,6 @@ public final class NameTagRegistry {
 
     public static void invalidateTemplate(Display template) {
         checkThread(serverLevel(template));
-        if (evaluating) throw new IllegalStateException("Cannot invalidate templates from a tag callback");
         DisplaySource.invalidate(template);
     }
 
@@ -115,12 +198,19 @@ public final class NameTagRegistry {
     }
 
     public static boolean playTotemEffect(Entity host, ServerPlayer viewer, Identifier id, String key) {
-        checkMutation(host);
+        checkThread(serverLevel(host));
         Objects.requireNonNull(viewer, "viewer");
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(key, "key");
+        if (sendingEffect) return false;
         NameTagHolder holder = find(host);
-        return holder != null && holder.playTotemEffect(viewer, id, key);
+        if (holder == null) return false;
+        sendingEffect = true;
+        try {
+            return holder.playTotemEffect(viewer, id, key);
+        } finally {
+            sendingEffect = false;
+        }
     }
 
     /** 重生时玩家对象变了，但 26.4.1 的 PlayerList.respawn 会复用原 entity id。 */
@@ -145,9 +235,13 @@ public final class NameTagRegistry {
     public static void onRejectedSpawn(Entity entity) {
         // 不能误删重复提交的已注册实例，也不能把尚未进入可见区块的实体当作失败。
         if (entity instanceof ServerPlayer || registered(entity)) return;
+        redirect(entity, null);
         release(find(entity));
         if (entity instanceof EnderDragon dragon) {
-            for (var part : dragon.getSubEntities()) release(find(part));
+            for (var part : dragon.getSubEntities()) {
+                redirect(part, null);
+                release(find(part));
+            }
         }
     }
 
@@ -161,6 +255,8 @@ public final class NameTagRegistry {
                 transfer(before[i], after[i]);
             }
         }
+        // 即使尚未创建 Holder，也可能已有等待首次挂载的请求。
+        if (previousEntity != currentEntity) redirect(previousEntity, currentEntity);
         NameTagHolder previous = find(previousEntity);
         if (previous == null) return;
         if (previousEntity == currentEntity) {
@@ -244,6 +340,14 @@ public final class NameTagRegistry {
 
     public static void onStopTracking(Entity host, ServerPlayer player) {
         cancelPairing(host, player);
+        // 部件只通过本体配对。即使本体没有标签，也要立即撤销该玩家的部件视图。
+        if (host instanceof EnderDragon dragon) {
+            for (var part : dragon.getSubEntities()) stopObserving(part, player);
+        }
+        stopObserving(host, player);
+    }
+
+    private static void stopObserving(Entity host, ServerPlayer player) {
         NameTagHolder holder = find(host);
         if (holder != null) {
             holder.removeObserver(player, true);
@@ -276,8 +380,21 @@ public final class NameTagRegistry {
 
     /** 唯一结算路径。测试可以显式推进逻辑 tick，生产服使用原版 tick。 */
     public static void tick(MinecraftServer server, int tick) {
-        if (!server.isSameThread() || settling) throw new IllegalStateException("Invalid NameTag tick");
-        settling = true;
+        if (!server.isSameThread() || phase != Phase.IDLE) throw new IllegalStateException("Invalid NameTag tick");
+        applyPending();
+        phase = Phase.SETTLING;
+        try {
+            settle(server, tick);
+        } catch (RuntimeException | Error failure) {
+            pending.clear();
+            throw failure;
+        } finally {
+            phase = Phase.IDLE;
+        }
+        applyPending();
+    }
+
+    private static void settle(MinecraftServer server, int tick) {
         try {
             while (!RETRY.isEmpty()) {
                 Cleanup job = RETRY.removeFirst();
@@ -299,9 +416,7 @@ public final class NameTagRegistry {
                 ROUND.add(holder);
                 holder.collect();
             }
-            evaluating = true;
             for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).prepare(tick);
-            evaluating = false;
             DisplaySource.captureAll();
             int interval = NameTagConfig.REASSERT_INTERVAL_TICKS;
             boolean reassert = interval > 0 && tick % interval == 0;
@@ -315,8 +430,6 @@ public final class NameTagRegistry {
             for (NameTagHolder holder : HOLDERS.values()) holder.invalidateAll();
             throw cause;
         } finally {
-            evaluating = false;
-            settling = false;
             for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).finish();
             ROUND.clear();
             DisplaySource.finishRound();
@@ -324,6 +437,7 @@ public final class NameTagRegistry {
     }
 
     public static void onDisconnect(ServerPlayer player) {
+        redirect(player, null);
         for (Pairing p = active; p != null; p = p.parent) if (p.player == player) p.cancelled = true;
         FAILED.removeIf(p -> p.player.get() == player);
         RETRY.removeIf(job -> job.connection.player == player);
@@ -335,6 +449,8 @@ public final class NameTagRegistry {
     }
 
     public static void clearAll() {
+        pending.clear();
+        applying.clear();
         for (NameTagHolder holder : HOLDERS.values()) holder.suspend(false);
         HOLDERS.clear();
         FAKE_IDS.clear();
@@ -420,6 +536,18 @@ public final class NameTagRegistry {
      */
     public static Set<ServerPlayer> trackedPlayers(Entity observee) {
         return trackedPlayers(observee, null);
+    }
+
+    /** 只复核特殊宿主的已有视图。龙部件由本体的解除配对事件回收。 */
+    static boolean stillTrackingSpecialHost(Entity host, ServerPlayer player) {
+        if (host instanceof EnderDragonPart part) {
+            return !part.parentMob.isRemoved() && !pairingBlocked(part.parentMob, player);
+        }
+        ServerLevel level = player.level();
+        ChunkPos pos = host.chunkPosition();
+        return level.getEntity(host.getId()) == host
+                && level.getChunkSource().chunkMap.isChunkTracked(player, pos.x(), pos.z())
+                && !pairingBlocked(host, player) && host.broadcastToPlayer(player);
     }
 
     private record TrackedChunk(ServerLevel level, ChunkPos pos) {}

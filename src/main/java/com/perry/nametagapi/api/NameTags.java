@@ -22,7 +22,9 @@ import java.util.Objects;
  * NameTags.detach(host, id);
  * }</pre>
  * 同一实体上使用相同 ID 会替换定义。请使用自己模组的命名空间，结束时只摘除自己的标签。
- * 在宿主所属的服务端线程调用。定义立即生效，显示在 tick 末更新。标签回调只读。
+ * 在宿主所属的服务端线程调用，显示在 tick 末更新。可以在回调中挂载、摘除和刷新。
+ * 平时立即更新定义。正在结算时，挂载、摘除和按槽刷新按调用顺序留到本轮结束后应用，
+ * 不影响本轮其他观察者。回调可能逐玩家重复执行。
  */
 public final class NameTags {
     private NameTags() {
@@ -45,7 +47,10 @@ public final class NameTags {
         attach(host, id, (Tag) text);
     }
 
-    /** 挂载固定文字。更换文字时用同一 ID 重新挂载。原地修改保留的文字对象后请调用 {@link #invalidateTag}。 */
+    /**
+     * 挂载固定文字。使用相同 ID 替换时，文字、样式和布局都未变化的观察者不会收到重复更新。
+     * 原地修改保留的文字对象后请调用 {@link #invalidateTag}。
+     */
     public static void attach(Entity host, Identifier id, Component text) {
         attach(host, id, new FixedText(Objects.requireNonNull(text, "text")));
     }
@@ -79,13 +84,13 @@ public final class NameTags {
 
     /**
      * 就地修改模板的文字、物品栈或变换后，通知所有活跃绑定刷新。普通 setter 自动通知。
-     * 不触发成员重选，也不刷新挂在该模板身上的槽。
+     * 不触发成员重选，也不刷新挂在该模板身上的槽。所有观察者共享模板采集时的最终值。
      */
     public static void invalidateTemplate(Display template) {
         NameTagRegistry.invalidateTemplate(template);
     }
 
-    /** 按挂载顺序返回当前定义的只读快照，保留 Tag 和模板引用。 */
+    /** 按挂载顺序返回已应用定义的只读快照，保留 Tag 和模板引用，不含排队中的修改。 */
     public static Map<Identifier, Tag> tags(Entity host) {
         return NameTagRegistry.tags(host);
     }
@@ -102,7 +107,7 @@ public final class NameTags {
      * 在文字或单个 Display 上播放图腾效果。调用前请检查观察者的当前权限。
      * 目标尚未显示或已失效时返回 false，不补播。等价于指定成员 {@code "main"}，
      * 其他成员请用 {@link #playTotemEffect(Entity, ServerPlayer, Identifier, String)}。
-     * @throws IllegalStateException 在标签结算期间调用
+     * 正在为该观察者提交此宿主的布局，或在图腾发包中递归调用时，也返回 false。
      */
     public static boolean playTotemEffect(Entity host, ServerPlayer viewer, Identifier id) {
         return playTotemEffect(host, viewer, id, "main");
@@ -111,7 +116,7 @@ public final class NameTags {
     /**
      * 立即向该观察者已提交的指定成员发送一次图腾效果。调用方负责检查当前业务权限。
      * 槽已摘除、重建或找不到有效目标时返回 false，不补播。true 仅表示发送已提交。
-     * @throws IllegalStateException 在标签结算期间调用
+     * 正在为该观察者提交此宿主的布局，或在图腾发包中递归调用时，也返回 false。
      */
     public static boolean playTotemEffect(Entity host, ServerPlayer viewer, Identifier id, String key) {
         return NameTagRegistry.playTotemEffect(host, viewer, id, key);

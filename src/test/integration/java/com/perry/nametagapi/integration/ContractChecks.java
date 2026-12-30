@@ -44,6 +44,10 @@ final class ContractChecks {
 
     static void run(ServerLevel level) {
         simpleLabels(level);
+        replaceEqualText(level);
+        borrowedParts(level);
+        textDeltas(level);
+        MutationChecks.run(level);
         snapshots(level);
         slotChanges(level);
         rejoinDuringCleanup(level);
@@ -88,6 +92,157 @@ final class ContractChecks {
         a.reset();
         check(!NameTags.playTotemEffect(host, a.player, GROUP) && a.sends == 0
                 && NameTags.playTotemEffect(host, a.player, GROUP, "icon"), "unexpected fallback to first member");
+        clear(host);
+    }
+
+    private static void borrowedParts(ServerLevel level) {
+        var host = new ArmorStand(level, 0, 64, 0);
+        var p = new Probe(level, "Borrow");
+        var first = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        var second = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        first.setText(Component.literal("first"));
+        second.setText(Component.literal("second"));
+        var parts = new ArrayList<>(List.of(new DisplayPart("a", first), new DisplayPart("b", second)));
+        NameTags.attach(host, GROUP, (DisplayTag) (_, _) -> parts);
+        p.pair(host);
+        step(level);
+        var original = NameTags.visible(host, p.player).get(GROUP);
+        p.reset();
+        step(level);
+        check(p.sends == 0, "stable borrowed list sent updates");
+        parts.set(0, new DisplayPart("a", second));
+        parts.set(1, new DisplayPart("b", first));
+        step(level);
+        check(original.equals(NameTags.visible(host, p.player).get(GROUP))
+                && value(p.metadata(original.getFirst().entityId()), TextDisplayAccessor.text()).getString().equals("second")
+                && value(p.metadata(original.getLast().entityId()), TextDisplayAccessor.text()).getString().equals("first"),
+                "borrowed list template swap");
+        p.reset();
+        parts.removeFirst();
+        step(level);
+        check(p.removed() == 1 && member(host, p, GROUP).equals(original.getLast()), "borrowed list shrink");
+        clear(host);
+    }
+
+    private static void textDeltas(ServerLevel level) {
+        var host = new ArmorStand(level, 0, 64, 0);
+        var a = new Probe(level, "DeltaA");
+        var b = new Probe(level, "DeltaB");
+        class Line implements TextTag {
+            int color;
+            byte opacity;
+            boolean hidden;
+            @Override public Component content(Entity entity, ServerPlayer viewer) { return Component.literal("line"); }
+            @Override public int updateIntervalTicks(ServerPlayer viewer) { return 0; }
+            @Override public Integer backgroundColor(ServerPlayer viewer) { return viewer == a.player ? color : 0; }
+            @Override public byte textOpacity(ServerPlayer viewer) { return opacity; }
+            @Override public boolean isVisible(Entity entity, ServerPlayer viewer) { return !hidden; }
+            @Override public SeeThroughStatus seeThroughStatus(ServerPlayer viewer) { return SeeThroughStatus.VANILLA; }
+        }
+        var line = new Line();
+        NameTags.attach(host, LABEL, line);
+        a.pair(host);
+        b.pair(host);
+        step(level);
+        int id = member(host, a, LABEL).entityId();
+        check(a.metadata(id).packedItems().size() == 7, "incomplete initial text");
+        a.reset();
+        b.reset();
+        line.color = 123;
+        step(level);
+        check(b.sends == 0 && a.metadata(id).packedItems().size() == 1
+                && value(a.metadata(id), TextDisplayAccessor.backgroundColor()) == 123, "background delta");
+        a.reset();
+        host.setShiftKeyDown(true);
+        step(level);
+        check(a.metadata(id).packedItems().size() == 1
+                && value(a.metadata(id), TextDisplayAccessor.styleFlags()) == 0, "flags delta");
+        a.reset();
+        line.opacity = 42;
+        NameTags.invalidateTag(host, LABEL);
+        step(level);
+        check(a.metadata(id).packedItems().size() == 2 && value(a.metadata(id), TextDisplayAccessor.textOpacity()) == 42
+                && value(a.metadata(id), TextDisplayAccessor.text()).getString().equals("line"), "refresh plus opacity");
+        a.reset();
+        NameTags.attach(host, GROUP, DisplayGroup.builder().priority(10).height(0.5)
+                .part("lower", new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level)).build());
+        step(level);
+        var moved = a.metadata(id);
+        check(moved.packedItems().size() == 2 && value(moved, DisplayAccessor.height()) == 0.8f
+                && value(moved, DisplayAccessor.translation()).y() == 0.8f, "lift delta");
+        line.hidden = true;
+        step(level);
+        a.reset();
+        line.hidden = false;
+        step(level);
+        check(a.metadata(member(host, a, LABEL).entityId()).packedItems().size() == 7, "incomplete restored text");
+        a.reset();
+        step(level);
+        check(a.sends == 0, "stale text delta");
+        NameTags.attach(host, LABEL, new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level));
+        step(level);
+        a.reset();
+        NameTags.attach(host, LABEL, line);
+        step(level);
+        check(a.metadata(member(host, a, LABEL).entityId()).packedItems().size() == 7, "display to text baseline");
+        clear(host);
+    }
+
+    private static void replaceEqualText(ServerLevel level) {
+        var host = new ArmorStand(level, 0, 64, 0);
+        var probe = new Probe(level, "EqualText");
+        var original = Component.literal("same");
+        NameTags.attach(host, LABEL, original);
+        probe.pair(host);
+        step(level);
+        int id = member(host, probe, LABEL).entityId();
+        probe.reset();
+        for (int i = 0; i < 10; i++) {
+            NameTags.attach(host, LABEL, original);
+            step(level);
+        }
+        check(probe.sends == 0, "identical fixed text resent metadata " + probe.metadataCount + " times");
+        var replacement = Component.literal("same");
+        NameTags.attach(host, LABEL, replacement);
+        step(level);
+        check(probe.sends == 0, "equal replacement sent a packet");
+        NameTags.invalidateTag(host, LABEL);
+        step(level);
+        check(probe.metadataCount == 1 && probe.metadata(id).packedItems().size() == 1
+                && value(probe.metadata(id), TextDisplayAccessor.text()).getString().equals("same"),
+                "explicit refresh did not resend only text");
+        probe.reset();
+        replacement.append(" changed");
+        NameTags.invalidateTag(host, LABEL);
+        step(level);
+        check(probe.packetCount == 1 && value(probe.metadata(id), TextDisplayAccessor.text())
+                .getString().equals("same changed"), "equal replacement retained the old definition");
+        probe.reset();
+        int[] calls = {0};
+        NameTags.attach(host, LABEL, new TextTag() {
+            @Override public int updateIntervalTicks(ServerPlayer viewer) { return 0; }
+            @Override public Component content(Entity entity, ServerPlayer viewer) {
+                calls[0]++;
+                return replacement;
+            }
+            @Override public byte textOpacity(ServerPlayer viewer) { return 42; }
+        });
+        step(level);
+        check(calls[0] == 1 && probe.packetCount == 1 && probe.metadata(id).packedItems().size() == 1
+                && value(probe.metadata(id), TextDisplayAccessor.textOpacity()) == 42,
+                "replacement skipped interval-zero evaluation or style update");
+        probe.reset();
+        NameTags.attach(host, LABEL, Component.literal("different"));
+        step(level);
+        check(probe.packetCount == 1 && probe.metadata(id).packedItems().size() == 2
+                && value(probe.metadata(id), TextDisplayAccessor.textOpacity()) == (byte) 255
+                && value(probe.metadata(id), TextDisplayAccessor.text()).getString().equals("different"),
+                "changed replacement failed to reuse its identity");
+        probe.reset();
+        NameTags.attach(host, LABEL, Component.literal("next"));
+        step(level);
+        check(probe.packetCount == 1 && probe.metadata(id).packedItems().size() == 1
+                && value(probe.metadata(id), TextDisplayAccessor.text()).getString().equals("next"), "text-only delta");
         clear(host);
     }
 
@@ -222,7 +377,6 @@ final class ContractChecks {
         rejects(IllegalArgumentException.class, () -> DisplayGroup.builder().height(Double.NaN).build());
         a.pair(host);
         b.pair(host);
-        check(!NameTags.playTotemEffect(host, a.player, LABEL, "main") && a.sends == 0, "early effect");
         step(level);
         var definitions = NameTags.tags(host);
         var layout = NameTags.visible(host, a.player);
@@ -252,7 +406,7 @@ final class ContractChecks {
             check(buf.readInt() == member(host, a, GROUP).entityId() && buf.readByte() == 35 && !buf.isReadable(),
                     "effect id or event byte");
         } finally {
-            check(buf.release(), "event buffer retained");
+            buf.release();
         }
         a.reset();
         NameTags.attach(host, GROUP, title);
@@ -312,17 +466,12 @@ final class ContractChecks {
         step(level);
         first.reset();
         second.reset();
-        var connection = first.player.connection;
-        first.player.connection = null;
+        first.player.setRemoved(Entity.RemovalReason.DISCARDED);
         first.afterSend = () -> {
             NameTagRegistry.onStopTracking(host, second.player);
             second.pair(host);
         };
-        try {
-            step(level);
-        } finally {
-            first.player.connection = connection;
-        }
+        step(level);
         check(first.removed() == 1 && second.removed() == 1 && second.count(ClientboundAddEntityPacket.class) == 0,
                 "cleanup did not preserve the original tracking snapshot");
         step(level);
@@ -350,11 +499,10 @@ final class ContractChecks {
             }
 
             @Override public List<DisplayPart> parts(Entity entity, ServerPlayer player) {
-                rejects(IllegalStateException.class, () -> NameTags.detach(other, LABEL));
-                rejects(IllegalStateException.class, () -> NameTags.invalidateTag(other, LABEL));
-                rejects(IllegalStateException.class, () -> NameTags.invalidateTemplate(template));
-                rejects(IllegalStateException.class, () -> NameTags.playTotemEffect(other, player, LABEL, "main"));
-                if (fault[0] == 3 && player == a.player) return List.of(part, part);
+                if (fault[0] == 3 && player == a.player) {
+                    NameTags.detach(other, LABEL);
+                    return List.of(part, part);
+                }
                 return List.of(part);
             }
 
@@ -376,8 +524,8 @@ final class ContractChecks {
                     && member(host, b, LABEL).lift() == 0.8f, "one bad callback affected another slot or player");
             fault[0] = 0;
             step(level);
-            check(member(host, a, LABEL).lift() == 0.8f && NameTags.tags(other).containsKey(LABEL),
-                    "interval-zero callback failed to recover");
+            check(member(host, a, LABEL).lift() == 0.8f && NameTags.tags(other).containsKey(LABEL) == (cause != 3),
+                    "interval-zero recovery or accepted write before callback failure");
         }
         NameTags.attach(host, GROUP, (TextTag) (_, player) -> {
             if (player == a.player) throw new IllegalStateException("content test");

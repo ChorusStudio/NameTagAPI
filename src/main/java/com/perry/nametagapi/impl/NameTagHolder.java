@@ -100,7 +100,7 @@ final class NameTagHolder {
         published.remove(player.getUUID());
         viewer.removed = true;
         viewer.cleanup = send;
-        if (!viewer.busy) viewer.evict(0);
+        if (!viewer.preparing && !viewer.sending) viewer.evict(0);
     }
 
     void syncObserversFrom(Collection<ServerPlayer> tracked) {
@@ -124,12 +124,8 @@ final class NameTagHolder {
     }
 
     void collect() {
-        // 先完成快照，再清理可能触发出站回调的失效关系。addAll 会额外复制一份数组。
+        // 在任何求值和失效清理回调之前固定本轮观察者。addAll 会额外复制一份数组。
         for (Viewer viewer : viewers.values()) round.add(viewer);
-        for (int i = 0; i < round.size(); i++) {
-            Viewer viewer = round.get(i);
-            if (!viewer.removed && !viewer.valid()) removeObserver(viewer.player, true);
-        }
     }
 
     void prepare(int tick) {
@@ -142,12 +138,15 @@ final class NameTagHolder {
         }
         for (int i = 0; i < round.size(); i++) {
             Viewer viewer = round.get(i);
-            if (!viewer.valid()) continue;
-            viewer.busy = true;
+            if (!viewer.valid()) {
+                if (!viewer.removed) removeObserver(viewer.player, true);
+                continue;
+            }
+            viewer.preparing = true;
             try {
                 viewer.prepare(tick);
             } finally {
-                viewer.busy = false;
+                viewer.preparing = false;
             }
             if (viewer.removed) viewer.evict(0);
         }
@@ -161,14 +160,14 @@ final class NameTagHolder {
                 if (!viewer.removed) removeObserver(viewer.player, true);
                 continue;
             }
-            viewer.busy = true;
+            viewer.sending = true;
             try {
                 viewer.send(reassert);
             } catch (RuntimeException | Error failure) {
                 viewer.invalidate(outgoing);
                 throw failure;
             } finally {
-                viewer.busy = false;
+                viewer.sending = false;
                 outgoing.clear();
             }
         }
@@ -187,7 +186,7 @@ final class NameTagHolder {
 
     Map<Identifier, List<DisplayMember>> visible(ServerPlayer player) {
         Viewer viewer = viewerFor(player);
-        if (viewer == null || !viewer.valid() || viewer.committed.isEmpty()) return Map.of();
+        if (viewer == null || viewer.committed.isEmpty() || !viewer.canQuery()) return Map.of();
         var result = new LinkedHashMap<Identifier, List<DisplayMember>>();
         for (var view : viewer.committed) {
             var members = view.snapshot();
@@ -198,7 +197,7 @@ final class NameTagHolder {
 
     boolean playTotemEffect(ServerPlayer player, Identifier id, String key) {
         Viewer viewer = viewerFor(player);
-        if (viewer == null || !viewer.valid()) return false;
+        if (viewer == null || viewer.sending || viewer.committed.isEmpty() || !viewer.canQuery()) return false;
         var slot = slots.get(id);
         if (slot == null || slot.index < 0 || viewer.views == null) return false;
         var view = viewer.views[slot.index];
@@ -229,7 +228,10 @@ final class NameTagHolder {
         int[] direct = EMPTY;
         boolean position;
         Vec3 lastPosition;
-        boolean busy;
+        // 准备和分发期间都延后释放。仅分发期间客户端可能处在两个布局之间。
+        boolean preparing;
+        boolean sending;
+        boolean checkingTracking;
         boolean removed;
         boolean cleanup;
         int count;
@@ -256,6 +258,18 @@ final class NameTagHolder {
             return !removed && !suspended && !host.isRemoved() && !player.isRemoved()
                     && host.level() == level && player.level() == level && player.connection == connection
                     && connection != null && connection.player == player;
+        }
+
+        boolean canQuery() {
+            if (!valid() || checkingTracking) return false;
+            if (!FollowStrategy.needsObserverSync(host)) return true;
+            // broadcastToPlayer 可被其他模组覆盖，可能重入查询或解除追踪。
+            checkingTracking = true;
+            try {
+                return NameTagRegistry.stillTrackingSpecialHost(host, player) && valid();
+            } finally {
+                checkingTracking = false;
+            }
         }
 
         void prepare(int tick) {
@@ -331,7 +345,7 @@ final class NameTagHolder {
         }
 
         /** 根挂载在所有生成、子树与旧根解绑之后。普通包直到该分包返回才能引用新根。 */
-        ClientboundSetPassengersPacket build(boolean reassert) {
+        void send(boolean reassert) {
             boolean anchored = base != null && count != 0;
             if (anchored) {
                 if (!position) {
@@ -349,6 +363,8 @@ final class NameTagHolder {
             if (needsAppend) {
                 for (int i = 0; i < target.size(); i++) spawned |= target.get(i).append(outgoing, host);
             }
+            // 到这里仅有生成、移动和元数据。所有乘客包都在下面的挂载阶段追加。
+            int passengerFreeEnd = outgoing.size();
             // 成员身份唯一。数量相同且没有新增时，换源和重排都不需要重挂。
             boolean changed = spawned || count != ids.length;
             ClientboundSetPassengersPacket root = null;
@@ -382,15 +398,15 @@ final class NameTagHolder {
                 root = mount(position, direct);
                 outgoing.add(root);
             }
-            return root;
+            sendBatches(root, passengerFreeEnd);
         }
 
-        void send(boolean reassert) {
-            ClientboundSetPassengersPacket root = build(reassert);
+        void sendBatches(ClientboundSetPassengersPacket root, int passengerFreeEnd) {
             for (int start = 0; start < outgoing.size();) {
                 int end = Math.min(start + BundlerInfo.BUNDLE_SIZE_LIMIT, outgoing.size());
-                var batch = NameTagPackets.batch(outgoing, start, end);
-                boolean publishes = root != null && !position && outgoing.subList(start, end).contains(root);
+                boolean passengerFree = end <= passengerFreeEnd;
+                var batch = NameTagPackets.batch(outgoing, start, end, passengerFree);
+                boolean publishes = !passengerFree && root != null && !position && outgoing.subList(start, end).contains(root);
                 boolean nested = false;
                 if (publishes) nested = PassengerMerger.sendRoot(player, root, batch);
                 else connection.send(batch);

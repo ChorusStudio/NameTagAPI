@@ -86,10 +86,18 @@ public final class NameTagPackets {
         }
     }
 
+    // 标记只跟随这一份不可变分包，不会影响 send 回调中嵌套发送的其他包。
+    static final class PassengerFreeBundle extends ClientboundBundlePacket {
+        private PassengerFreeBundle(List<Packet<? super ClientGamePacketListener>> packets) {
+            super(packets);
+        }
+    }
+
     static Packet<? super ClientGamePacketListener> batch(
-            List<Packet<? super ClientGamePacketListener>> packets, int start, int end) {
+            List<Packet<? super ClientGamePacketListener>> packets, int start, int end, boolean passengerFree) {
         if (end == start + 1) return packets.get(start);
         // 网络线程可能延后编码，不能把工作区交给它。
-        return new ClientboundBundlePacket(List.copyOf(packets.subList(start, end)));
+        var snapshot = List.copyOf(packets.subList(start, end));
+        return passengerFree ? new PassengerFreeBundle(snapshot) : new ClientboundBundlePacket(snapshot);
     }
 }

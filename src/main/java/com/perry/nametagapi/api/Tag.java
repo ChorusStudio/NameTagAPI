@@ -6,8 +6,9 @@ import net.minecraft.world.entity.Entity;
 
 /**
  * 一个槽的定义。实现 {@link TextTag} 或 {@link DisplayTag} 中的一种。
- * 所有回调在服务端线程只读执行。可以查询快照，不能增删标签、刷新、发送效果或修改模板。
- * 回调抛出异常或结果非法时，该槽本轮对该观察者隐藏，下一轮重新判断。
+ * 所有回调在服务端线程执行，可以调用 {@link NameTags}。回调可能对每位观察者分别执行，
+ * 挂载、摘除和按槽刷新在本轮结束后按顺序应用。仅需隐藏一行时请使用 {@link #isVisible}。
+ * 回调抛出普通异常或返回非法结果时，该槽本轮对该观察者隐藏，已提交的修改请求仍保留。
  */
 public sealed interface Tag permits TextTag, DisplayTag {
     /** 每轮对追踪宿主的其他玩家判断。隐身、队伍和权限由调用方决定。 */

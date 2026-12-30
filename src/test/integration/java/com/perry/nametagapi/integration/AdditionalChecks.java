@@ -24,9 +24,11 @@ import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Marker;
 import net.minecraft.world.entity.UpdateInterval;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.level.Level;
 
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -47,6 +49,7 @@ final class AdditionalChecks {
         legacyVisibility(level);
         realPassenger(level);
         markerTracking(level);
+        targetedTracking(level);
         DeliveryChecks.failedSend(level);
         DemoChecks.run(level);
     }
@@ -374,7 +377,8 @@ final class AdditionalChecks {
             level.getServer().managedBlock(() -> level.getEntity(marker.getId()) == marker || System.nanoTime() >= deadline);
             check(level.getEntity(marker.getId()) == marker, "marker chunk never entered tracking state");
             probe.player.setChunkTrackingView(ChunkTrackingView.EMPTY);
-            NameTags.attach(marker, Identifier.fromNamespaceAndPath("test", "marker"), Component.literal("marker"));
+            var id = Identifier.fromNamespaceAndPath("test", "marker");
+            NameTags.attach(marker, id, Component.literal("marker"));
             check(NameTags.visible(marker, probe.player).isEmpty(), "marker visible before tracking");
             probe.reset();
             probe.player.setChunkTrackingView(ChunkTrackingView.of(marker.chunkPosition(), 2));
@@ -388,15 +392,86 @@ final class AdditionalChecks {
                     "vanilla chunk tracking did not start");
             step(level);
             check(probe.count(ClientboundAddEntityPacket.class) == 2, "marker tracking did not start");
+            check(NameTags.playTotemEffect(marker, probe.player, id), "tracked marker rejected effect");
             attachAfterPairing(level, probe);
             probe.reset();
             probe.player.setChunkTrackingView(ChunkTrackingView.EMPTY);
+            check(NameTags.visible(marker, probe.player).isEmpty(), "stale marker snapshot after untracking");
+            check(!NameTags.playTotemEffect(marker, probe.player, id) && probe.sends == 0,
+                    "effect sent after marker tracking stopped");
             step(level);
             check(probe.removed() == 2, "marker tracking did not stop");
         } finally {
             clear(marker);
             marker.discard();
             level.removePlayerImmediately(probe.player, Entity.RemovalReason.DISCARDED);
+        }
+    }
+
+    private static void targetedTracking(ServerLevel level) {
+        var id = Identifier.fromNamespaceAndPath("test", "targeted");
+        var viewers = new ArrayList<Probe>();
+        var marker = new Marker(EntityTypes.MARKER, level) {
+            int checks;
+            ServerPlayer excluded;
+
+            @Override public boolean broadcastToPlayer(ServerPlayer player) {
+                checks++;
+                return player != excluded;
+            }
+        };
+        marker.setPos(0, 64, 0);
+        var dragon = new EnderDragon(EntityTypes.ENDER_DRAGON, level);
+        dragon.setPos(0, 64, 0);
+        var part = dragon.getSubEntities()[0];
+        try {
+            for (int i = 0; i < 8; ++i) {
+                var p = new Probe(level, "Target" + i);
+                p.player.setPos(0, 64, 0);
+                p.join(level);
+                viewers.add(p);
+            }
+            check(level.addFreshEntity(marker) && level.addFreshEntity(dragon), "tracking host setup");
+            NameTags.attach(marker, id, Component.literal("marker"));
+            NameTags.attach(part, id, Component.literal("part"));
+            step(level);
+            marker.checks = 0;
+            for (var p : viewers) {
+                check(NameTags.playTotemEffect(marker, p.player, id), "missing tracked effect");
+            }
+            check(marker.checks == viewers.size(), "effect scanned unrelated viewers: " + marker.checks);
+            marker.checks = 0;
+            for (var p : viewers) {
+                check(NameTags.visible(marker, p.player).containsKey(id), "missing tracked snapshot");
+            }
+            check(marker.checks == viewers.size(), "snapshot scanned unrelated viewers: " + marker.checks);
+            var first = viewers.getFirst();
+            var other = viewers.getLast();
+            first.reset();
+            marker.excluded = first.player;
+            check(NameTags.visible(marker, first.player).isEmpty() && !NameTags.playTotemEffect(marker, first.player, id)
+                    && NameTags.visible(marker, other.player).containsKey(id), "per-player broadcast restriction ignored");
+            marker.excluded = null;
+            var chunk = level.getChunkAt(marker.blockPosition());
+            first.player.connection.chunkSender.markChunkPendingToSend(chunk);
+            check(NameTags.visible(marker, first.player).isEmpty() && !NameTags.playTotemEffect(marker, first.player, id)
+                    && first.sends == 0, "pending chunk still allowed snapshot or effect");
+            first.player.connection.chunkSender.dropChunk(first.player, marker.chunkPosition());
+            check(NameTags.visible(part, first.player).containsKey(id) && NameTags.playTotemEffect(part, first.player, id),
+                    "dragon part did not inherit tracking");
+            first.player.setChunkTrackingView(ChunkTrackingView.EMPTY);
+            level.getChunkSource().chunkMap.move(first.player);
+            check(!NameTagRegistry.trackedPlayers(dragon).contains(first.player)
+                    && NameTags.visible(part, first.player).isEmpty() && !NameTags.playTotemEffect(part, first.player, id)
+                    && NameTags.visible(part, other.player).containsKey(id), "part retained stopped parent tracking");
+            step(level);
+            check(NameTags.visible(part, first.player).isEmpty(), "part reappeared without parent tracking");
+        } finally {
+            clear(part);
+            clear(marker);
+            dragon.discard();
+            marker.discard();
+            for (var p : viewers) level.removePlayerImmediately(p.player, Entity.RemovalReason.DISCARDED);
         }
     }
 }

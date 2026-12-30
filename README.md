@@ -24,7 +24,7 @@ NameTags.attach(host, id, Component.literal("商人"))
 
 ### 让不同玩家看到不同文字
 
-将上面示例的第二行换成下面的调用。默认每 tick 为每位追踪该实体的其他玩家求值一次。回调只读，返回一个 `Component`，不能返回 `null`。
+将上面示例的第二行换成下面的调用。默认每 tick 为每位追踪该实体的其他玩家求值一次。返回一个 `Component`，不能返回 `null`。
 
 ```java
 NameTags.attach(host, id, (entity, player) ->
@@ -41,7 +41,7 @@ NameTags.attach(host, id) { _, player ->
 
 ### 在名牌上播放图腾效果
 
-在标签结算外调用，先检查当前业务权限。下面的写法适用于文字和单个 Display。成功提交发送时返回 `true`，目标还没显示、已隐藏或已摘除时返回 `false`，不会补播。
+先检查当前业务权限。下面的写法适用于文字和单个 Display。成功提交发送时返回 `true`，目标还没显示、已隐藏或已摘除时返回 `false`，不会补播。
 
 ```java
 if (!host.isInvisibleTo(viewer)) {
@@ -57,7 +57,7 @@ if (!host.isInvisibleTo(viewer)) {
 
 ## 接入
 
-下游只依赖 `com.perry.nametagapi.api` 包。在宿主所属的服务端线程调用 API、查询快照和修改模板。
+下游只依赖 `com.perry.nametagapi.api` 包。在宿主所属的服务端线程调用 API、查询快照和修改模板。同步和回收由框架驱动，无需自行调用 `tick`。包外的注册表、发包工具和配置即使声明为 `public`，也不承诺兼容。
 
 本分支面向 Minecraft 26.4.1 和 Java 25。服务端安装匹配版本的 Fabric Loader、Fabric API 和 NameTagAPI。开发时可在本仓库执行 `./gradlew publishToMavenLocal`，再在使用 Fabric Loom 的下游项目中声明本地依赖。Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。
 
@@ -181,7 +181,11 @@ NameTags.attach(host, id, personalized);
 
 ### 更新、查询与回收
 
-配对只登记追踪关系，首次显示和后续修改统一在服务端 tick 末结算。玩家可能先看到宿主。标签回调只读，允许查询快照，禁止修改任何宿主的标签、刷新、播放效果或写模板。回调抛出普通异常或返回非法结果时，该槽本轮对该玩家隐藏，下一轮重新判断。
+配对只登记追踪关系，首次显示和后续修改统一在服务端 tick 末结算。玩家可能先看到宿主。可以在服务端线程直接调用 API，包括标签回调和发包回调，无需自行安排延迟任务。
+
+挂载、摘除和按槽刷新通常立即应用。正在结算时，这三类调用按顺序在本轮结束后应用，跨宿主也一样。例如在 `content` 中摘除自己，本轮其他玩家仍会看到这一行，下一轮才撤下。回调会逐玩家执行，注意避免重复触发一次性业务。只想对某个玩家隐藏时，请用 `isVisible`。
+
+在应用排队请求时再次触发的写入留到下一批，在下次正常写入或下轮结算开始时处理。回调抛出普通异常、`content` 返回 `null` 或 `parts` 返回重复成员 key 时，该槽本轮对该玩家隐藏，已接受的请求仍保留。若框架结算失败，未应用的队列会清空。
 
 `updateIntervalTicks` 控制内容或成员的求值，默认 1，正数按服务器 tick 取模。0 表示只在初显、恢复、替换或主动刷新时求值。间隔设置的变化最多延迟 20 tick 生效。固定文字间隔为 0。可见性、布局和文字样式逐轮判断。
 
@@ -190,15 +194,38 @@ NameTags.attach(host, id, personalized);
 | 正常修改模板 | `title.setText(Component.literal("珠宝商"))` 等触发原版通知的 setter 自动同步 |
 | 原地修改模板文字、物品栈数量或变换向量 | `NameTags.invalidateTemplate(title)` 通知所有活跃绑定 |
 | 原地修改文字槽的文字或请求动态组重新选择成员 | `NameTags.invalidateTag(host, id)`，固定组无操作 |
-| 查询当前定义 | `NameTags.tags(host)` 按挂载顺序返回只读快照，保留定义引用 |
+| 查询当前定义 | `NameTags.tags(host)` 按挂载顺序返回已应用定义的只读快照，保留定义引用，不包含排队中的修改 |
 | 查询上次完整提交的成员 | `NameTags.visible(host, viewer)` 按布局和组内顺序返回只读快照，首发前或失去追踪时为空 |
-| 结束业务 | `NameTags.detach(host, id)` 立即摘除定义，网络撤下合并到下次结算 |
+| 结束业务 | `NameTags.detach(host, id)` 摘除定义，在下一轮显示更新时撤下 |
 
-刷新请求会合并。出站回调中的新请求留到下一轮。对于 `ShowEntity` 的内嵌名称、`ShowItem` 和物品组件内部共享对象，应构造新值并替换外层。修改旧对象再刷新可能影响已交给网络层的包。
+用同一 ID 替换文字定义时会重新求值。对持续可见的观察者，文字、样式和抬升量都没变化时不会重复发包。`invalidateTag` 仍会强制重发文字，同一槽的重复刷新只重算一次。
 
-图腾效果只发给上次完整提交的成员，同 ID 摘除后重挂需等新成员显示。虚拟 ID 与模板 ID 不同。不要跨隐藏、重生或跨维度缓存身份。尚未提交的挂载或摘除不会改变 `visible` 的上次提交结果。枚举成本随可见成员数量增长。
+模板在所有标签回调结束后统一采集。回调里的 setter 和 `invalidateTemplate` 可以赶上本轮，采集后改动留到下一轮。共享同一个 Display 的玩家看到同一份最终模板内容。要显示不同内容，请分别使用独立模板或逐玩家文字。
+
+图腾效果只发给上次完整提交的成员。正在为该玩家发送此宿主的布局，或在图腾发包中递归调用时，返回 `false`。排队中的摘除尚未生效，摘除应用后即使用同一 ID 重挂也需等新成员显示。虚拟 ID 与模板 ID 不同。不要跨隐藏、重生或跨维度缓存身份。尚未提交的挂载或摘除不会改变 `visible` 的上次提交结果。枚举成本随可见成员数量增长。
 
 预挂载后若自行放弃生成，应主动摘除自己的槽。重生和跨维度迁移定义，原模板仍引用原世界。临时世界关闭前，应摘除槽或换用新世界的模板并释放旧引用。宿主销毁、区块卸载或玩家断线后需要重新挂载。
+
+### 哪些文字可以原地修改
+
+调用方负责提供合法的 `Component`，包括所有嵌套节点。框架为普通文字及其样式保留快照，并递归复制追加的文字、翻译参数中的文字和 `ShowText` 的内容。原地修改后，文字槽用 `NameTags.invalidateTag(host, id)`，`TextDisplay` 模板用 `NameTags.invalidateTemplate(title)`。
+
+其他嵌套对象可能仍与已提交的包共享引用，包括选择器和 NBT 文字的分隔符（`separator`）、`ShowEntity` 的内嵌名称、`ShowItem` 和物品组件内部的可变对象。请保留旧对象不变，构造新值后替换外层。例如，固定文字用 `NameTags.attach(host, id, newText)`，模板用 `title.setText(newText)`。先修改旧对象再刷新，仍可能改变等待编码的旧包。
+
+### 启动 Display 变换插值
+
+以已经显示的物品模板 `icon` 为例。插值时长可以只设一次。每次希望客户端从新的起点计时，都要调用 `setTransformationInterpolationDelay`，即使延迟仍为 0。
+
+```java
+icon.setTransformationInterpolationDuration(12);
+
+// 每次开始一段动画时，通知客户端重新计时并设置目标变换
+icon.setTransformationInterpolationDelay(0);
+icon.setTransformation(new Transformation(
+        new Vector3f(-0.65F, 0.35F, 0), null, new Vector3f(0.25F), null));
+```
+
+同一轮多次设置延迟只发送最后一个值。只有持续显示同一成员且仍绑定同一模板的观察者会收到启动通知。首次显示、隐藏后恢复或换用另一个模板时，客户端收到当前目标，框架不会补播启动通知或恢复动画进度。单独调用 `invalidateTemplate` 也不会重启动画。
 
 ## 从 1.x 或 Display 开发版升级
 

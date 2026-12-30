@@ -61,6 +61,7 @@ public final class PassengerMerger {
             return merge(player, passengers);
         }
         if (packet instanceof ClientboundBundlePacket bundle) {
+            if (bundle instanceof NameTagPackets.PassengerFreeBundle) return bundle;
             // subPackets() 只有 Iterable，没法按下标回填，所以先探测一遍：
             // 绝大多数 bundle 里根本没有乘客包，这条路径不该有任何 list 分配。
             boolean changed = false;
