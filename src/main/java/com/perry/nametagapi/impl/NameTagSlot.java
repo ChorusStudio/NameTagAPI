@@ -58,10 +58,13 @@ final class NameTagSlot {
     }
 
     boolean visible(Entity host, ServerPlayer player) {
+        String step = "showToSelf";
         try {
+            if (host == player && !tag.showToSelf()) return false;
+            step = "isVisible";
             return tag.isVisible(host, player);
         } catch (Exception e) {
-            warn(host, player, "isVisible", e);
+            warn(host, player, step, e);
             return false;
         }
     }

@@ -107,6 +107,33 @@ val name = object : TextTag {
 NameTags.attach(host, id, name)
 ```
 
+### 让玩家看到自己的名牌
+
+玩家默认看不到自己的槽。实现 `TextTag` 或 `DisplayTag` 时重写 `showToSelf()`，即可让本人也参与该定义的 `isVisible` 判断。其他槽保持原来的行为。
+
+```kotlin
+val hp = object : TextTag {
+    override fun showToSelf() = true
+    override fun isVisible(host: Entity, viewer: ServerPlayer) = host === viewer
+    override fun content(host: Entity, viewer: ServerPlayer) =
+        Component.literal("HP ${viewer.health.toInt()}")
+}
+NameTags.attach(player, id, hp)
+```
+
+上例只给本人显示血量。要让追踪者也看到，请按业务需要调整 `isVisible`。固定 Display 组可直接在构建时开启，以下假设 `icon` 是已配置的模板。
+
+```kotlin
+val waypoint = DisplayGroup.builder()
+    .part("icon", icon)
+    .showToSelf()
+    .visibleWhen { _, viewer -> viewer.uuid in viewerIds }
+    .build()
+NameTags.attach(player, id, waypoint)
+```
+
+本人仍须在 `viewerIds` 中。若按追踪关系准备每位观察者的模板，记得单独处理宿主本人，原版不会把自己列为自己的追踪者。显示位置仍在头顶，可切换到第三人称查看。用同一 ID 替换定义后，以新定义的设置为准。
+
 ## 显示物品、文字或方块
 
 把原版 Display 当作模板，无需将它加入世界。用普通 setter 更新模板时，名牌会自动同步。若模板已入世，原版仍独立管理它。
@@ -229,7 +256,7 @@ icon.setTransformation(new Transformation(
 
 ## 从 1.x 或 Display 开发版升级
 
-2.0 需要重新编译调用者。旧快照依赖应换成匹配目标 Minecraft 的 2.0 制品。
+2.0 需要重新编译调用者。请先看[迁移指南](MIGRATION.md)，其中包含依赖配置、HGWar 与 MiniWar 的 Kotlin 改法、图腾效果替换和双人验收步骤。
 
 | 旧用法 | 2.0 |
 |---|---|

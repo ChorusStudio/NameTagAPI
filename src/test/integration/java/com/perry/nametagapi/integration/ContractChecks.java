@@ -52,6 +52,7 @@ final class ContractChecks {
         slotChanges(level);
         rejoinDuringCleanup(level);
         personalText(level);
+        selfVisibility(level);
         redraw(level);
         callbackFailure(level);
         interpolation(level);
@@ -243,6 +244,42 @@ final class ContractChecks {
         step(level);
         check(probe.packetCount == 1 && probe.metadata(id).packedItems().size() == 1
                 && value(probe.metadata(id), TextDisplayAccessor.text()).getString().equals("next"), "text-only delta");
+        clear(host);
+    }
+
+    private static void selfVisibility(ServerLevel level) {
+        var owner = new Probe(level, "Self");
+        var other = new Probe(level, "Peer");
+        var host = owner.player;
+        boolean[] enabled = {true};
+        NameTags.attach(host, LABEL, Component.literal("others"));
+        NameTags.attach(host, GROUP, new TextTag() {
+            @Override public boolean showToSelf() { return true; }
+            @Override public boolean isVisible(Entity entity, ServerPlayer viewer) { return enabled[0]; }
+            @Override public Component content(Entity entity, ServerPlayer viewer) {
+                return Component.literal(viewer == entity ? "me" : "peer");
+            }
+        });
+        other.pair(host); // 本人没有原版配对事件。
+        step(level);
+        var id = member(host, owner, GROUP).entityId();
+        check(value(owner.metadata(id), TextDisplayAccessor.text()).getString().equals("me")
+                && NameTags.visible(host, host).size() == 1
+                && NameTags.visible(host, other.player).size() == 2, "self opt-in leaked between slots");
+        enabled[0] = false;
+        owner.reset();
+        step(level);
+        check(owner.removedOnly(id) && NameTags.visible(host, host).isEmpty(), "self bypassed isVisible");
+        var icon = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        NameTags.attach(host, GROUP, DisplayGroup.builder().part("icon", icon).showToSelf()
+                .visibleWhen((entity, viewer) -> entity == viewer).build());
+        step(level);
+        check(member(host, owner, GROUP).key().equals("icon")
+                && !NameTags.visible(host, other.player).containsKey(GROUP), "self-only group");
+        NameTags.attach(host, GROUP, icon);
+        step(level);
+        check(NameTags.visible(host, host).isEmpty() && NameTags.visible(host, other.player).size() == 2,
+                "replacement retained self opt-in");
         clear(host);
     }
 

@@ -31,9 +31,6 @@ public final class NameTagConfig {
      */
     public static volatile int REASSERT_INTERVAL_TICKS = 0;
 
-    /** 是否给被观察者本人显示 nametag（原版不显示自己的）。 */
-    public static final boolean SHOW_SELF_NAMETAG = false;
-
     /** billboard 模式：始终正对相机。 */
     public static final byte BILLBOARD = (byte) Display.BillboardConstraints.CENTER.ordinal();
 }
