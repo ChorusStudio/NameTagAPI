@@ -323,7 +323,9 @@ final class NameTagHolder {
             if (changed || anchored != position) {
                 int[] next = changed ? flatten() : ids;
                 IntArrayList obsolete = new IntArrayList();
-                if (changed) for (var view : committed) view.collectRemoved(obsolete);
+                if (changed) {
+                    for (int i = 0; i < committed.size(); i++) committed.get(i).collectRemoved(obsolete);
+                }
                 if (ids.length > 0 && (anchored != position || next.length == 0)) {
                     published.remove(player.getUUID());
                     outgoing.add(mount(position, EMPTY));
