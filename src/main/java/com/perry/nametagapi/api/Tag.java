@@ -11,7 +11,12 @@ import net.minecraft.world.entity.Entity;
  * 回调抛出普通异常或返回非法结果时，该槽本轮对该观察者隐藏，已提交的修改请求仍保留。
  */
 public sealed interface Tag permits TextTag, DisplayTag {
-    /** 每轮对追踪宿主的其他玩家判断。隐身、队伍和权限由调用方决定。 */
+    /** 玩家宿主是否也参与本槽的可见性判断。默认跳过本人，开启后仍检查 {@link #isVisible}。 */
+    default boolean showToSelf() {
+        return false;
+    }
+
+    /** 每轮对追踪宿主的其他玩家以及明确开启的本人判断。隐身、队伍和权限由调用方决定。 */
     default boolean isVisible(Entity host, ServerPlayer viewer) {
         return true;
     }

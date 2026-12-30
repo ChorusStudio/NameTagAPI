@@ -79,7 +79,7 @@ final class NameTagHolder {
     }
 
     void addObserver(ServerPlayer player) {
-        if (suspended || player == host && !NameTagConfig.SHOW_SELF_NAMETAG) return;
+        if (suspended) return;
         Viewer old = viewers.get(player.getUUID());
         if (old != null) {
             if (old.player == player && old.level == player.level() && old.connection == player.connection) return;
@@ -124,6 +124,10 @@ final class NameTagHolder {
     }
 
     void collect() {
+        // 原版不会向玩家配对自身。本人作为候选观察者，各槽独立决定是否接收。
+        if (host instanceof ServerPlayer self && self.connection != null && self.connection.player == self) {
+            addObserver(self);
+        }
         // 在任何求值和失效清理回调之前固定本轮观察者。addAll 会额外复制一份数组。
         for (Viewer viewer : viewers.values()) round.add(viewer);
     }

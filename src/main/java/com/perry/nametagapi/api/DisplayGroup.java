@@ -19,12 +19,14 @@ import java.util.function.BiPredicate;
 public final class DisplayGroup implements DisplayTag {
     private final List<DisplayPart> parts;
     private final BiPredicate<Entity, ServerPlayer> visibility;
+    private final boolean showToSelf;
     private final double height;
     private final int priority;
 
     private DisplayGroup(Builder builder) {
         this.parts = List.copyOf(builder.parts);
         this.visibility = builder.visibility;
+        this.showToSelf = builder.showToSelf;
         this.height = builder.height;
         this.priority = builder.priority;
         if (!Double.isFinite(this.height) || this.height < 0) {
@@ -53,6 +55,11 @@ public final class DisplayGroup implements DisplayTag {
     }
 
     @Override
+    public boolean showToSelf() {
+        return this.showToSelf;
+    }
+
+    @Override
     public boolean isVisible(Entity host, ServerPlayer viewer) {
         return this.visibility.test(host, viewer);
     }
@@ -75,6 +82,7 @@ public final class DisplayGroup implements DisplayTag {
     public static final class Builder {
         private final List<DisplayPart> parts = new ArrayList<>();
         private BiPredicate<Entity, ServerPlayer> visibility = (host, viewer) -> true;
+        private boolean showToSelf;
         private double height = NameTagConfig.DEFAULT_LINE_HEIGHT;
         private int priority;
 
@@ -83,6 +91,12 @@ public final class DisplayGroup implements DisplayTag {
 
         public Builder part(String key, Display display) {
             this.parts.add(new DisplayPart(key, display));
+            return this;
+        }
+
+        /** 允许玩家看到自己的这一组。仍受 {@link #visibleWhen} 限制。 */
+        public Builder showToSelf() {
+            this.showToSelf = true;
             return this;
         }
 
