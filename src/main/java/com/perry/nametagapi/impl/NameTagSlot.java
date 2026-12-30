@@ -3,6 +3,7 @@ package com.perry.nametagapi.impl;
 import com.perry.nametagapi.NameTagAPI;
 import com.perry.nametagapi.NameTagConfig;
 import com.perry.nametagapi.api.*;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -178,19 +179,19 @@ final class NameTagSlot {
             return target == null ? 1 : target.size();
         }
 
-        boolean membershipChanged() {
-            return target == null ? !textBound : group == null || target != group && !target.sameMembers(group);
+        void collectRemoved(IntArrayList removed) {
+            if (group != null) group.collectRemoved(selected ? target : null, removed);
+            else if (!selected || target != null) removed.add(textDisplay.id);
         }
 
-        void append(List<Packet<? super ClientGamePacketListener>> out, Entity host) {
-            if (target != null) {
-                target.sync(out, host.position(), nextLift, lift, group);
-            } else {
-                if (!textBound) out.add(NameTagPackets.addDisplay(textDisplay.id, textDisplay.uuid, host.position()));
-                if (textChanged || lift != nextLift) {
-                    out.add(textDisplay.dataPacket(text, nextLift, flags, background, opacity));
-                }
+        /** 返回本次是否生成了新身份。 */
+        boolean append(List<Packet<? super ClientGamePacketListener>> out, Entity host) {
+            if (target != null) return target.sync(out, host.position(), nextLift, lift, group);
+            if (!textBound) out.add(NameTagPackets.addDisplay(textDisplay.id, textDisplay.uuid, host.position()));
+            if (textChanged || lift != nextLift) {
+                out.add(textDisplay.dataPacket(text, nextLift, flags, background, opacity));
             }
+            return !textBound;
         }
 
         int writeIds(int[] ids, int offset) {

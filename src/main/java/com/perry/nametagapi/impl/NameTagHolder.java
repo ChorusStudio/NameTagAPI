@@ -222,7 +222,6 @@ final class NameTagHolder {
         boolean removed;
         boolean cleanup;
         int count;
-        boolean changed;
 
         Viewer(ServerPlayer player) {
             this.player = player;
@@ -238,7 +237,6 @@ final class NameTagHolder {
 
         void prepare(int tick) {
             count = 0;
-            changed = false;
             for (NameTagSlot slot : orderedSlots) {
                 if (!slot.visible(host, player)) continue;
                 var view = views.get(slot);
@@ -259,7 +257,6 @@ final class NameTagHolder {
                 }
                 count += view.size();
                 cursor += view.height;
-                changed |= view.membershipChanged();
             }
         }
 
@@ -313,23 +310,20 @@ final class NameTagHolder {
                 }
             }
             lastPosition = base;
-            for (int i = 0; i < target.size(); i++) target.get(i).append(outgoing, host);
+            boolean spawned = false;
+            for (int i = 0; i < target.size(); i++) spawned |= target.get(i).append(outgoing, host);
+            // 成员身份唯一。数量相同且没有新增时，换源和重排都不需要重挂。
+            boolean changed = spawned || count != ids.length;
             ClientboundSetPassengersPacket root = null;
-            if (changed || count != ids.length || anchored != position) {
-                int[] next = changed || count != ids.length ? flatten() : ids;
+            if (changed || anchored != position) {
+                int[] next = changed ? flatten() : ids;
                 IntArrayList obsolete = new IntArrayList();
-                if (next != ids && ids.length != 0) {
-                    if (next.length == 0) obsolete.addElements(0, ids);
-                    else {
-                        IntOpenHashSet keep = new IntOpenHashSet(next);
-                        for (int old : ids) if (!keep.contains(old)) obsolete.add(old);
-                    }
-                }
+                if (changed) for (var view : committed) view.collectRemoved(obsolete);
                 if (ids.length > 0 && (anchored != position || next.length == 0)) {
                     published.remove(player.getUUID());
                     outgoing.add(mount(position, EMPTY));
                 }
-                int[] roots = next == ids ? direct : tree.rebuild(host, next, outgoing, obsolete);
+                int[] roots = changed ? tree.rebuild(host, next, outgoing, obsolete) : direct;
                 if (next.length != 0 && (position != anchored || !Arrays.equals(direct, roots))) {
                     root = mount(anchored, roots);
                     outgoing.add(root);

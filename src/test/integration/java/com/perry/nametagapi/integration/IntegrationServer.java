@@ -65,6 +65,7 @@ public final class IntegrationServer implements ModInitializer {
                 ContractChecks.run(level);
                 lifecycle(level);
                 dynamicGroup(level);
+                replaceTextAndDisplay(level);
                 anchor(level);
                 AdditionalChecks.run(level);
                 benchmark(level, 128);
@@ -193,7 +194,7 @@ public final class IntegrationServer implements ModInitializer {
         a.reset();
         parts.set(1, new DisplayPart("icon", new Display.BlockDisplay(EntityTypes.BLOCK_DISPLAY, level)));
         step(level);
-        check(a.count(ClientboundAddEntityPacket.class) == 1 && a.removed() == 1
+        check(a.count(ClientboundAddEntityPacket.class) == 1 && a.removedOnly(icon)
                 && NameTags.visible(host, a.player).get(GROUP).getLast().entityId() != icon, "type change");
         a.reset();
         parts.clear();
@@ -206,6 +207,30 @@ public final class IntegrationServer implements ModInitializer {
         int shown = NameTags.visible(host, a.player).get(GROUP).getFirst().entityId();
         check(value(a.metadata(shown), TextDisplayAccessor.text()).getString().equals("again")
                 && b.packets.isEmpty(), "reappearance or observer isolation");
+        clear(host);
+    }
+
+    private static void replaceTextAndDisplay(ServerLevel level) {
+        Entity host = new ArmorStand(level, 0, 64, 0);
+        Probe probe = new Probe(level, "ReplaceText");
+        NameTags.attach(host, LABEL, Component.literal("stable"));
+        NameTags.attach(host, GROUP, Component.literal("before"));
+        probe.pair(host);
+        step(level);
+        int stable = NameTags.visible(host, probe.player).get(LABEL).getFirst().entityId();
+        int old = NameTags.visible(host, probe.player).get(GROUP).getFirst().entityId();
+        for (int i = 0; i < 2; i++) {
+            probe.reset();
+            if (i == 0) NameTags.attach(host, GROUP, new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level));
+            else NameTags.attach(host, GROUP, Component.literal("after"));
+            step(level);
+            var visible = NameTags.visible(host, probe.player);
+            int next = visible.get(GROUP).getFirst().entityId();
+            check(old != next && visible.get(LABEL).getFirst().entityId() == stable
+                    && probe.removedOnly(old) && probe.count(ClientboundAddEntityPacket.class) == 1
+                    && probe.count(ClientboundSetPassengersPacket.class) == 1, "equal-size text/display replacement");
+            old = next;
+        }
         clear(host);
     }
 
@@ -399,6 +424,11 @@ public final class IntegrationServer implements ModInitializer {
         ClientboundSetEntityDataPacket metadata(int id) {
             return this.packets.stream().filter(ClientboundSetEntityDataPacket.class::isInstance)
                     .map(ClientboundSetEntityDataPacket.class::cast).filter(p -> p.id() == id).findFirst().orElseThrow();
+        }
+
+        boolean removedOnly(int id) {
+            return removed() == 1 && packets.stream().anyMatch(packet ->
+                    packet instanceof ClientboundRemoveEntitiesPacket remove && remove.entityIds().contains(id));
         }
 
         int removed() {

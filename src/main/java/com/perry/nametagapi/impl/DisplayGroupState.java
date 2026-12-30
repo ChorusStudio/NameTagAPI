@@ -2,6 +2,7 @@ package com.perry.nametagapi.impl;
 
 import com.perry.nametagapi.api.DisplayMember;
 import com.perry.nametagapi.api.DisplayPart;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.world.entity.EntityType;
@@ -146,25 +147,25 @@ final class DisplayGroupState {
         return true;
     }
 
-    /** 纯重排不改变客户端挂载集合。 */
-    boolean sameMembers(DisplayGroupState previous) {
-        if (previous == this) return true;
-        if (previous == null) return this.ordered.isEmpty();
-        if (this.size() != previous.size()) return false;
+    void collectRemoved(DisplayGroupState next, IntArrayList removed) {
+        if (next == this) return;
         for (Member member : this.ordered) {
-            Member old = previous.byKey.get(member.key.name());
-            if (old == null || old.identity != member.identity) return false;
+            Member kept = next == null ? null : next.byKey.get(member.key.name());
+            if (kept == null || kept.identity != member.identity) removed.add(member.identity.id);
         }
-        return true;
     }
 
-    void sync(List<Packet<? super ClientGamePacketListener>> out, Vec3 at, float lift, float oldLift,
-              DisplayGroupState previous) {
+    boolean sync(List<Packet<? super ClientGamePacketListener>> out, Vec3 at, float lift, float oldLift,
+                 DisplayGroupState previous) {
         var members = previous == this && lift == oldLift ? this.dirty : this.ordered;
+        boolean spawned = false;
         for (int i = 0; i < members.size(); i++) {
             Member member = members.get(i);
-            member.source.send(out, member.identity.id, member.identity.uuid, at, lift, oldLift, member.change(previous));
+            var change = member.change(previous);
+            spawned |= change == DisplaySource.Change.SPAWN;
+            member.source.send(out, member.identity.id, member.identity.uuid, at, lift, oldLift, change);
         }
+        return spawned;
     }
 
     static void finishRound() {
