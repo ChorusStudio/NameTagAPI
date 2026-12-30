@@ -222,6 +222,7 @@ final class NameTagHolder {
         boolean removed;
         boolean cleanup;
         int count;
+        boolean needsAppend;
 
         Viewer(ServerPlayer player) {
             this.player = player;
@@ -237,6 +238,7 @@ final class NameTagHolder {
 
         void prepare(int tick) {
             count = 0;
+            needsAppend = false;
             for (NameTagSlot slot : orderedSlots) {
                 if (!slot.visible(host, player)) continue;
                 var view = views.get(slot);
@@ -257,6 +259,7 @@ final class NameTagHolder {
                 }
                 count += view.size();
                 cursor += view.height;
+                needsAppend |= view.needsAppend();
             }
         }
 
@@ -311,7 +314,9 @@ final class NameTagHolder {
             }
             lastPosition = base;
             boolean spawned = false;
-            for (int i = 0; i < target.size(); i++) spawned |= target.get(i).append(outgoing, host);
+            if (needsAppend) {
+                for (int i = 0; i < target.size(); i++) spawned |= target.get(i).append(outgoing, host);
+            }
             // 成员身份唯一。数量相同且没有新增时，换源和重排都不需要重挂。
             boolean changed = spawned || count != ids.length;
             ClientboundSetPassengersPacket root = null;

@@ -169,6 +169,7 @@ final class NameTagSlot {
 
         boolean layout(Entity host, ServerPlayer player, double cursor) {
             nextLift = (float) cursor;
+            if (target == null && lift != nextLift) textChanged = true;
             if (Float.isFinite(nextLift) && Float.isFinite((float) (cursor + height))) return true;
             warn(host, player, "lineHeight", new IllegalArgumentException("Non-finite cumulative lift"));
             selected = false;
@@ -177,6 +178,11 @@ final class NameTagSlot {
 
         int size() {
             return target == null ? 1 : target.size();
+        }
+
+        boolean needsAppend() {
+            // 原生 Display 的最终变化在所有布局完成之后才采集。
+            return target != null || !textBound || textChanged;
         }
 
         void collectRemoved(IntArrayList removed) {
@@ -188,7 +194,7 @@ final class NameTagSlot {
         boolean append(List<Packet<? super ClientGamePacketListener>> out, Entity host) {
             if (target != null) return target.sync(out, host.position(), nextLift, lift, group);
             if (!textBound) out.add(NameTagPackets.addDisplay(textDisplay.id, textDisplay.uuid, host.position()));
-            if (textChanged || lift != nextLift) {
+            if (textChanged) {
                 out.add(textDisplay.dataPacket(text, nextLift, flags, background, opacity));
             }
             return !textBound;

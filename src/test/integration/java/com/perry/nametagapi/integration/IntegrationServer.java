@@ -66,6 +66,7 @@ public final class IntegrationServer implements ModInitializer {
                 lifecycle(level);
                 dynamicGroup(level);
                 replaceTextAndDisplay(level);
+                unchangedText(level);
                 anchor(level);
                 AdditionalChecks.run(level);
                 benchmark(level, 128);
@@ -231,6 +232,38 @@ public final class IntegrationServer implements ModInitializer {
                     && probe.count(ClientboundSetPassengersPacket.class) == 1, "equal-size text/display replacement");
             old = next;
         }
+        clear(host);
+    }
+
+    private static void unchangedText(ServerLevel level) {
+        Entity host = new ArmorStand(level, 0, 64, 0);
+        Probe probe = new Probe(level, "TextLayout");
+        class Title implements TextTag {
+            boolean visible = true;
+            @Override public boolean isVisible(Entity entity, ServerPlayer player) { return visible; }
+            @Override public Component content(Entity entity, ServerPlayer player) { return Component.literal("title"); }
+        }
+        Title title = new Title();
+        NameTags.attach(host, GROUP, title);
+        NameTags.attach(host, LABEL, Component.literal("fixed"));
+        probe.pair(host);
+        step(level);
+        var before = NameTags.visible(host, probe.player).get(LABEL).getFirst();
+        probe.reset();
+        step(level);
+        check(probe.sends == 0, "steady text sent packets");
+        title.visible = false;
+        step(level);
+        var after = NameTags.visible(host, probe.player).get(LABEL).getFirst();
+        check(before.entityId() == after.entityId() && before.lift() > after.lift()
+                && probe.metadataCount == 1
+                && value(probe.metadata(after.entityId()), DisplayAccessor.translation()).y() == after.lift(),
+                "lift-only text update");
+        probe.reset();
+        NameTags.detach(host, LABEL);
+        step(level);
+        check(probe.removedOnly(after.entityId()) && NameTags.visible(host, probe.player).isEmpty(),
+                "last text removal without an append");
         clear(host);
     }
 
