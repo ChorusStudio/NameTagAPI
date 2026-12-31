@@ -5,6 +5,7 @@ import com.perry.nametagapi.NameTagConfig;
 import com.perry.nametagapi.api.*;
 import com.perry.nametagapi.mixin.EntityAccessor;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
+import net.minecraft.core.SectionPos;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.entity.Display;
@@ -17,6 +18,7 @@ import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.entity.EntityInLevelCallback;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -293,7 +295,7 @@ public final class NameTagRegistry {
         }
     }
 
-    public static void pair(Entity host, ServerPlayer player, Runnable vanilla) {
+    public static void pair(Entity host, ServerPlayer player, Vec3 positionBase, Runnable vanilla) {
         cancelPairing(host, player);
         Pairing candidate = new Pairing(host, player);
         active = candidate;
@@ -304,7 +306,7 @@ public final class NameTagRegistry {
         } finally {
             active = candidate.parent;
             if (!candidate.cancelled) {
-                if (completed) onStartTracking(host, player);
+                if (completed) onStartTracking(host, player, positionBase);
                 else FAILED.add(new FailedPair(new WeakReference<>(host), new WeakReference<>(player)));
             }
         }
@@ -334,8 +336,25 @@ public final class NameTagRegistry {
     }
 
     public static void onStartTracking(Entity host, ServerPlayer player) {
+        onStartTracking(host, player, host.trackingPosition());
+    }
+
+    private static void onStartTracking(Entity host, ServerPlayer player, Vec3 positionBase) {
         NameTagHolder holder = find(host);
-        if (holder != null) holder.addObserver(player);
+        if (holder == null) return;
+        holder.addObserver(player);
+
+        // AddEntity 使用上次同步的基准。若乘客先跟到观察者未加载的旧区块，客户端会停止 tick 它。
+        // 让原版 sendChanges 在 tick 末挂载前同步位置，保留所有观察者共用的相对移动基准。
+        if (!(host instanceof ServerPlayer) || host.needsSync || host.isPassenger() || holder.slots.isEmpty()) return;
+        int x = SectionPos.blockToSectionCoord(positionBase.x);
+        int z = SectionPos.blockToSectionCoord(positionBase.z);
+        ChunkPos current = host.chunkPosition();
+        if (x == current.x && z == current.z) return;
+        if (!FollowStrategy.usePosition(host, holder.followMode)
+                && !player.level().getChunkSource().chunkMap.isChunkTracked(player, x, z)) {
+            host.needsSync = true;
+        }
     }
 
     public static void onStopTracking(Entity host, ServerPlayer player) {
