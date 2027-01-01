@@ -1,16 +1,12 @@
 package com.perry.nametagapi.impl;
 
 import com.perry.nametagapi.NameTagConfig;
+import com.perry.nametagapi.mixin.EntityAccessor;
 import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
+import net.minecraft.network.protocol.game.*;
 import net.minecraft.network.protocol.Packet;
-import net.minecraft.network.protocol.game.ClientGamePacketListener;
-import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
-import net.minecraft.network.protocol.game.ClientboundBundlePacket;
-import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
-import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
-import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
+import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.world.entity.EntityEvent;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
@@ -23,6 +19,21 @@ import java.util.UUID;
 /** 纯包构造，无状态。 */
 public final class NameTagPackets {
     private NameTagPackets() {
+    }
+
+    private static final int INVISIBLE_MASK = 0x20;
+
+    static SynchedEntityData.DataValue<Byte> invisibleFlags(byte flags) {
+        return SynchedEntityData.DataValue.create(
+                EntityAccessor.nametagapi$sharedFlags(),
+                (byte) (flags | INVISIBLE_MASK)
+        );
+    }
+
+    static ClientboundSetEntityDataPacket invisible(int id) {
+        return new ClientboundSetEntityDataPacket(
+                id, List.of(invisibleFlags((byte) 0))
+        );
     }
 
     public static ClientboundAddEntityPacket addDisplay(int id, UUID uuid, Vec3 at) {

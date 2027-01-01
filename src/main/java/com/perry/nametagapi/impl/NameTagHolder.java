@@ -358,6 +358,7 @@ final class NameTagHolder {
                         NameTagRegistry.registerFakeId(anchor.id);
                     }
                     outgoing.add(NameTagPackets.addAnchor(anchor.id, anchor.uuid, base));
+                    outgoing.add(NameTagPackets.invisible(anchor.id));
                 } else if (!base.equals(lastPosition)) {
                     outgoing.add(NameTagPackets.moveAnchor(anchor.id, base));
                 }

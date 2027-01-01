@@ -1,6 +1,7 @@
 package com.perry.nametagapi.impl;
 
 import com.perry.nametagapi.mixin.DisplayAccessor;
+import com.perry.nametagapi.mixin.EntityAccessor;
 import com.perry.nametagapi.mixin.SynchedEntityDataAccessor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
@@ -171,7 +172,11 @@ public final class DisplaySource {
 
         for (int i = this.changes.nextSetBit(0); i >= 0; i = this.changes.nextSetBit(i + 1)) {
             DataItem<?> item = this.items[i];
-            DataValue<?> next = copy(item);
+            boolean sharedFlags =
+                    i == EntityAccessor.nametagapi$sharedFlags().id();
+            DataValue<?> next = sharedFlags
+                    ? NameTagPackets.invisibleFlags((Byte) item.getValue())
+                    : copy(item);
             if (!first && i != start) {
                 Object before = this.snapshot[i].value();
                 if (!(force && mutableTextOrItem(next.value())) && equalValues(before, next.value())) {
@@ -181,7 +186,7 @@ public final class DisplaySource {
                 if (i == DisplayAccessor.translation().id()) this.oldTranslation = (Vector3fc) before;
             }
             this.snapshot[i] = next;
-            this.defaults.set(i, isSpawnDefault(item));
+            this.defaults.set(i, !sharedFlags && isSpawnDefault(item));
         }
         // 新绑定和首次显示由组的结构变化直接处理。持续绑定只遍历本轮确有差分的成员。
         if (!first && (this.rotated || !this.changes.isEmpty())) {

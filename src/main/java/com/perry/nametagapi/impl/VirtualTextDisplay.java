@@ -48,7 +48,7 @@ public final class VirtualTextDisplay {
             byte textOpacity,
             int changes
     ) {
-        List<DataValue<?>> values = new ArrayList<>(changes == ALL ? 7 : 2);
+        List<DataValue<?>> values = new ArrayList<>(changes == ALL ? 8 : 2);
         if ((changes & TEXT) != 0) values.add(DataValue.create(TextDisplayAccessor.text(), text));
         if ((changes & FLAGS) != 0) values.add(DataValue.create(TextDisplayAccessor.styleFlags(), flags));
         if ((changes & BACKGROUND) != 0) values.add(DataValue.create(TextDisplayAccessor.backgroundColor(), background));
@@ -63,6 +63,9 @@ public final class VirtualTextDisplay {
                     DisplayAccessor.translation(), new Vector3f(0.0F, lift, 0.0F)));
         }
         if ((changes & OPACITY) != 0) values.add(DataValue.create(TextDisplayAccessor.textOpacity(), textOpacity));
+        if (changes == ALL) {
+            values.add(NameTagPackets.invisibleFlags((byte) 0));
+        }
         return new ClientboundSetEntityDataPacket(this.id, values);
     }
 
