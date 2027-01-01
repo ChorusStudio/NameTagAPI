@@ -122,6 +122,10 @@ NameTags.attach(player, id, waypoint)
 
 把原版 Display 当作模板，无需将它加入世界。用普通 setter 更新模板时，名牌会自动同步。若模板已入世，原版仍独立管理它。
 
+为了让玩家开启碰撞箱显示（F3+B）时看不到名牌额外的蓝色朝向箭头，NameTagAPI 会给发往客户端的虚拟实体设置隐形标志。原版 1.21.11 客户端仍会绘制文字、物品和方块，但不会绘制它们在地面的投影。文字自身的阴影不受影响。
+
+这个标志只作用于虚拟实体，模板本身保持不变。调用模板的 `setInvisible(false)` 不会清除虚拟实体的隐形标志。要按玩家隐藏名牌，请使用 [`isVisible`](#控制可见性和更新频率)。
+
 ```java
 var icon = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, host.level());
 icon.setItemStack(new ItemStack(Items.EMERALD));

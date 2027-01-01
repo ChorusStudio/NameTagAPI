@@ -11,6 +11,7 @@ import com.perry.nametagapi.api.TextTag;
 import com.perry.nametagapi.api.NameTags;
 import com.perry.nametagapi.impl.NameTagRegistry;
 import com.perry.nametagapi.mixin.DisplayAccessor;
+import com.perry.nametagapi.mixin.EntityAccessor;
 import com.perry.nametagapi.mixin.TextDisplayAccessor;
 import com.sun.management.ThreadMXBean;
 import io.netty.channel.ChannelFutureListener;
@@ -278,6 +279,8 @@ public final class IntegrationServer implements ModInitializer {
         int member = NameTags.visible(host, probe.player).get(GROUP).getFirst().entityId();
         var mount = (ClientboundSetPassengersPacket) probe.packets.getLast();
         int anchor = mount.getVehicle();
+        checkInvisible(probe.metadata(anchor));
+        checkInvisible(probe.metadata(member));
         check(anchor != host.getId() && mount.getPassengers().length == 1 && mount.getPassengers()[0] == member,
                 "anchor passenger lost during packet rewriting");
         probe.reset();
@@ -306,17 +309,27 @@ public final class IntegrationServer implements ModInitializer {
 
         probe.pair(host);
         step(level);
-        check(probe.count(ClientboundSetEntityDataPacket.class) == count, "missing initial group packets");
-        check(probe.packets.stream().filter(ClientboundSetEntityDataPacket.class::isInstance)
-                .map(ClientboundSetEntityDataPacket.class::cast).allMatch(p -> p.packedItems().size() == 1),
-                "default display should only send translation on spawn");
+        var members = NameTags.visible(host, probe.player).get(GROUP);
+        var memberIds = new HashSet<Integer>();
+        for (var member : members) memberIds.add(member.entityId());
+        check(memberIds.size() == count, "missing or duplicate group members");
         check(probe.packets.getLast() instanceof ClientboundSetPassengersPacket passengers
                 && passengers.getVehicle() == host.getId(), "initial passengers out of order");
         var spawned = new HashSet<Integer>();
+        var initialized = new HashSet<Integer>();
         var parents = new HashMap<Integer, Integer>();
         for (var packet : probe.packets) {
             if (packet instanceof ClientboundAddEntityPacket add) {
                 check(spawned.add(add.getId()), "duplicate spawn");
+            } else if (packet instanceof ClientboundSetEntityDataPacket data) {
+                check(spawned.contains(data.id()) && initialized.add(data.id()), "unexpected initial metadata");
+                checkInvisible(data);
+                if (memberIds.contains(data.id())) {
+                    check(data.packedItems().size() == 2 && value(data, DisplayAccessor.translation()) != null,
+                            "default display should only send translation and shared flags");
+                } else {
+                    check(data.packedItems().size() == 1, "branch should only send shared flags");
+                }
             } else if (packet instanceof ClientboundSetPassengersPacket mount) {
                 check(mount.getPassengers().length <= 64, "unbounded fanout");
                 for (int child : mount.getPassengers()) {
@@ -325,6 +338,7 @@ public final class IntegrationServer implements ModInitializer {
             }
         }
         check(spawned.size() == count + Math.ceilDiv(count, 64) && parents.keySet().equals(spawned), "lost members");
+        check(initialized.equals(spawned) && spawned.containsAll(memberIds), "missing member or branch metadata");
         for (int child : spawned) {
             int parent = parents.get(child);
             check(parent == host.getId() || parents.get(parent) == host.getId(), "orphan branch");
@@ -334,7 +348,7 @@ public final class IntegrationServer implements ModInitializer {
         }
         int sends = probe.sends;
         int index = count / 2;
-        int id = NameTags.visible(host, probe.player).get(GROUP).get(index).entityId();
+        int id = members.get(index).entityId();
         SynchedEntityData data = group.get(index).getEntityData();
         probe.reset();
         ThreadMXBean memory = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
@@ -371,6 +385,11 @@ public final class IntegrationServer implements ModInitializer {
         probe.reset();
         clear(host);
         check(probe.removed() == spawned.size(), "large group cleanup leaked members or branches");
+    }
+
+    static void checkInvisible(ClientboundSetEntityDataPacket packet) {
+        check((value(packet, EntityAccessor.nametagapi$sharedFlags()) & 0x20) != 0,
+                "missing invisible flag for virtual entity " + packet.id());
     }
 
     @SuppressWarnings("unchecked")

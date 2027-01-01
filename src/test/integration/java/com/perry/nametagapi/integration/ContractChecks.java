@@ -10,6 +10,7 @@ import com.perry.nametagapi.api.TextTag;
 import com.perry.nametagapi.impl.NameTagRegistry;
 import com.perry.nametagapi.integration.IntegrationServer.Probe;
 import com.perry.nametagapi.mixin.DisplayAccessor;
+import com.perry.nametagapi.mixin.EntityAccessor;
 import com.perry.nametagapi.mixin.TextDisplayAccessor;
 import io.netty.buffer.Unpooled;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static com.perry.nametagapi.integration.IntegrationServer.check;
+import static com.perry.nametagapi.integration.IntegrationServer.checkInvisible;
 import static com.perry.nametagapi.integration.IntegrationServer.clear;
 import static com.perry.nametagapi.integration.IntegrationServer.step;
 import static com.perry.nametagapi.integration.IntegrationServer.value;
@@ -47,6 +49,7 @@ final class ContractChecks {
         replaceEqualText(level);
         borrowedParts(level);
         textDeltas(level);
+        displayFlags(level);
         MutationChecks.run(level);
         snapshots(level);
         slotChanges(level);
@@ -146,7 +149,7 @@ final class ContractChecks {
         b.pair(host);
         step(level);
         int id = member(host, a, LABEL).entityId();
-        check(a.metadata(id).packedItems().size() == 7, "incomplete initial text");
+        checkFullText(a.metadata(id), "incomplete initial text");
         a.reset();
         b.reset();
         line.color = 123;
@@ -176,7 +179,7 @@ final class ContractChecks {
         a.reset();
         line.hidden = false;
         step(level);
-        check(a.metadata(member(host, a, LABEL).entityId()).packedItems().size() == 7, "incomplete restored text");
+        checkFullText(a.metadata(member(host, a, LABEL).entityId()), "incomplete restored text");
         a.reset();
         step(level);
         check(a.sends == 0, "stale text delta");
@@ -185,7 +188,47 @@ final class ContractChecks {
         a.reset();
         NameTags.attach(host, LABEL, line);
         step(level);
-        check(a.metadata(member(host, a, LABEL).entityId()).packedItems().size() == 7, "display to text baseline");
+        checkFullText(a.metadata(member(host, a, LABEL).entityId()), "display to text baseline");
+        clear(host);
+    }
+
+    private static void checkFullText(ClientboundSetEntityDataPacket data, String reason) {
+        checkInvisible(data);
+        check(data.packedItems().size() == 8, reason);
+    }
+
+    private static void displayFlags(ServerLevel level) {
+        var host = new ArmorStand(level, 0, 64, 0);
+        var probe = new Probe(level, "Flags");
+        var template = new Display.ItemDisplay(EntityType.ITEM_DISPLAY, level);
+        var flags = EntityAccessor.nametagapi$sharedFlags();
+        NameTags.attach(host, GROUP, template);
+        probe.pair(host);
+        step(level);
+        int id = member(host, probe, GROUP).entityId();
+        checkInvisible(probe.metadata(id));
+        check(!template.isInvisible(), "spawn changed template visibility");
+
+        probe.reset();
+        template.setGlowingTag(true);
+        step(level);
+        var update = probe.metadata(id);
+        check(probe.packetCount == 1 && update.packedItems().size() == 1
+                && value(update, flags) == 0x60, "glow delta must preserve invisibility");
+        check(!template.isInvisible(), "glow update changed template visibility");
+
+        probe.reset();
+        template.setInvisible(true);
+        step(level);
+        check(template.isInvisible() && probe.sends == 0, "redundant invisible update");
+        template.setInvisible(false);
+        step(level);
+        check(!template.isInvisible() && probe.sends == 0, "clearing template invisibility changed virtual flags");
+
+        template.setGlowingTag(false);
+        step(level);
+        check(probe.packetCount == 1 && value(probe.metadata(id), flags) == 0x20,
+                "clearing glow must leave the virtual display invisible");
         clear(host);
     }
 

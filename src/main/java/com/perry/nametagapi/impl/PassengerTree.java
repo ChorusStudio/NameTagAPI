@@ -36,6 +36,7 @@ final class PassengerTree {
                     root = new VirtualTextDisplay();
                     NameTagRegistry.registerFakeId(root.id);
                     packets.add(NameTagPackets.addDisplay(root.id, root.uuid, host.position()));
+                    packets.add(NameTagPackets.invisible(root.id));
                 } else {
                     root = previous.root();
                 }

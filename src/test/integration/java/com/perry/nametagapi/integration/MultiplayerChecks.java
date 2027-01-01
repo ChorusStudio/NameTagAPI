@@ -20,7 +20,6 @@ import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
-import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
@@ -198,8 +197,10 @@ final class MultiplayerChecks {
         long elapsed = System.nanoTime() - start;
         bytes = MEMORY.getCurrentThreadAllocatedBytes() - bytes;
         int packets = 0;
+        // The 2048-member fixture also spawns one layer of invisible passenger branches.
+        int expectedMetadata = changed * ticks + (phase.equals("pair") ? Math.ceilDiv(MEMBERS, 64) : 0);
         for (Probe probe : this.viewers) {
-            check(probe.packets.isEmpty() && probe.metadataCount == changed * ticks, "unexpected metadata count");
+            check(probe.packets.isEmpty() && probe.metadataCount == expectedMetadata, "unexpected metadata count");
             if (!phase.equals("pair")) check(probe.packetCount == probe.metadataCount, "unrelated packets");
             packets += probe.packetCount;
         }
