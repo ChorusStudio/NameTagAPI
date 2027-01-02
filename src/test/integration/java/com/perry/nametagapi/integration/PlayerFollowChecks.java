@@ -41,6 +41,7 @@ final class PlayerFollowChecks {
     static void run(ServerLevel level) {
         dynamic(level);
         rotation(level);
+        interval(level);
         shared(level);
         body(level);
         prone(level);
@@ -195,6 +196,74 @@ final class PlayerFollowChecks {
         } finally {
             buffer.release();
         }
+    }
+
+    private static void interval(ServerLevel level) {
+        var slow = PlayerFollow.BODY_YAW.every(4);
+        check(slow.every(1).equals(PlayerFollow.BODY_YAW), "default interval");
+        check(slow.around(Vec3.ZERO).equals(PlayerFollow.BODY_YAW.around(Vec3.ZERO).every(4)), "lost pivot or interval");
+        for (int ticks : new int[]{-1, 0, 2}) {
+            try {
+                (ticks == 2 ? PlayerFollow.NONE : slow).every(ticks);
+                throw new AssertionError("accepted invalid interval " + ticks);
+            } catch (IllegalArgumentException expected) {
+                // Invalid interval or disabled follow.
+            }
+        }
+
+        var owner = new Probe(level, "Cadence");
+        var peer = new Probe(level, "Late");
+        var host = owner.player;
+        var wing = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        var orbit = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        orbit.setTransformationInterpolationDuration(4);
+        var delay = DisplayAccessor.interpolationDelay();
+        var left = DisplayAccessor.leftRotation();
+        // First show one tick before the next global sample.
+        while (step(level) % 4 != 2) {}
+        host.yBodyRot = 30;
+        NameTags.attach(host, GROUP, DisplayGroup.builder().showToSelf().follow(slow)
+                .part("wing", wing, PlayerFollow.BODY).part("orbit", orbit).build());
+        step(level);
+        int fastId = id(host, owner, "wing");
+        int slowId = id(host, owner, "orbit");
+        checkYaw(owner.metadata(slowId), 30);
+        check(!has(owner.metadata(slowId), delay), "initial interval start");
+        for (int i = 0; i <= 4; i++) {
+            owner.reset();
+            host.yBodyRot = 40 + 10 * i;
+            if (i == 1) peer.pair(host);
+            if (i == 2) orbit.getEntityData().set(DisplayAccessor.translation(), new Vector3f(0, 0, -1));
+            step(level);
+            checkYaw(owner.metadata(fastId), host.yBodyRot);
+            if (i == 0 || i == 4) {
+                var data = owner.metadata(slowId);
+                checkYaw(data, host.yBodyRot);
+                check(value(data, delay) == 0 && owner.metadataCount == 2, "interval interpolation");
+            } else if (i == 2) {
+                var data = owner.metadata(slowId);
+                double angle = Math.toRadians(40);
+                near(value(data, DisplayAccessor.translation()), (float) Math.sin(angle), .3f, (float) -Math.cos(angle));
+                check(!has(data, delay) && !has(data, left), "template edit sampled pose");
+            } else {
+                check(owner.metadataCount == 1, "early follow update");
+                if (i == 1) checkYaw(peer.metadata(slowId), 40);
+            }
+        }
+        owner.reset();
+        for (int i = 0; i < 4; i++) step(level);
+        check(owner.metadataCount == 0, "stationary interval resent");
+        host.yBodyRot = 90;
+        NameTags.attach(host, GROUP, DisplayGroup.builder().showToSelf()
+                .part("wing", wing, PlayerFollow.BODY).part("orbit", orbit, slow.every(2)).build());
+        step(level);
+        checkYaw(owner.metadata(slowId), 90);
+        clear(host);
+    }
+
+    private static void checkYaw(ClientboundSetEntityDataPacket data, float yaw) {
+        var expected = new Quaternionf().rotationY((float) Math.toRadians(-yaw));
+        check(value(data, DisplayAccessor.leftRotation()).equals(expected, 1e-5f), "expected yaw " + yaw);
     }
 
     private static void shared(ServerLevel level) {

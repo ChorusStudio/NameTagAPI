@@ -159,14 +159,17 @@ final class DisplayGroupState {
         return transforms;
     }
 
-    void resolve(PlayerPose pose, ServerPlayer host, Vec3 base) {
+    void resolve(PlayerPose pose, ServerPlayer host, Vec3 base, int tick) {
         Transform[] next = transforms;
         for (Member member : ordered) {
-            if (member.follow.mode() == PlayerFollow.Mode.NONE) continue;
-            Transform value = pose.resolve(host, base, member.follow);
-            if (Objects.equals(value, transforms[member.index])) continue;
+            PlayerFollow follow = member.follow;
+            if (follow.mode() == PlayerFollow.Mode.NONE) continue;
+            int i = member.index;
+            if (transforms[i] != null && tick % follow.intervalTicks() != 0) continue;
+            Transform value = pose.resolve(host, base, follow);
+            if (Objects.equals(value, transforms[i])) continue;
             if (next == transforms) next = transforms.clone();
-            next[member.index] = value;
+            next[i] = value;
         }
         transforms = next;
     }

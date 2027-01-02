@@ -1,4 +1,4 @@
-# NameTagAPI 2.1.0
+# NameTagAPI 2.2.0
 
 给 Minecraft 实体挂文字、物品或方块。仅支持 Fabric 独立服务端，客户端无需安装本模组。
 
@@ -68,11 +68,13 @@ dependencies {
     minecraft("com.mojang:minecraft:26.4.1")
     implementation("net.fabricmc:fabric-loader:0.20.1")
     implementation("net.fabricmc.fabric-api:fabric-api:0.170.0+26.4.1")
-    implementation("com.perry:NameTagAPI:2.1.0+26.4.1")
+    implementation("com.perry:NameTagAPI:2.2.0+26.4.1")
 }
 ```
 
-在服务端模组的 `fabric.mod.json` 的 `depends` 中加入 `"nametagapi": ">=2.1.0 <3.0.0"`。`PlayerFollow` 及带跟随配置的成员接口从 2.1.0 起可用。只使用 2.0.0 接口的已有模组可保留原来的 2.0.0 下限。尚未迁移的 1.x 调用者应限制在 1.x。
+在服务端模组的 `fabric.mod.json` 的 `depends` 中加入 `"nametagapi": ">=2.2.0 <3.0.0"`。自定义跟随间隔需要 2.2.0。只使用原有玩家跟随接口的模组可保留 2.1.0 下限，只使用 2.0.0 接口的模组可保留 2.0.0 下限。尚未迁移的 1.x 调用者应限制在 1.x。
+
+2.2.0 为 `PlayerFollow` 增加了第三个 record 分量 `intervalTicks`，保留两参数构造器。使用 Java record 模式解构的源码需要补上第三个分量。
 
 <details>
 <summary>1.21.11 移植版的目标配置（Java 21）</summary>
@@ -220,12 +222,19 @@ var outfit = DisplayGroup.builder()
         .part("brim", brim)
         .part("top", top)
         .part("pack", pack, PlayerFollow.BODY)
+        .part("orbit", orbit, PlayerFollow.BODY_YAW.every(4))
         .part("title", title, PlayerFollow.NONE)
         .build();
 NameTags.attach(player, id, outfit);
 ```
 
 两参 `part` 继承最后一次 `follow` 设置，默认 `NONE`。三参 `part` 始终覆盖它。动态 `DisplayTag` 可直接过滤 `outfit.parts()`，也可返回 `new DisplayPart("pack", pack, PlayerFollow.BODY)`。同一模板可用于不同玩家和模式，框架只修改虚拟实体的输出。
+
+上例中背包每 tick 跟随身体，环绕饰品首次立即采样，此后在 `server.getTickCount() % 4 == 0` 时采样身体朝向（20 TPS 下每秒 5 次）。新观察者加入已有固定组时使用组内上次采样的姿态。低频 `BODY` 也会延迟潜行、倾斜和缩放变化，贴身部件建议保持默认间隔。
+
+`every(n)` 只控制姿态采样。`DisplayTag.updateIntervalTicks()` 控制成员重选，模板和布局变化仍可在采样间隔内同步。要减少动画发包，可让局部动画在同一批服务器 tick、框架采样前提交，避免两个周期错开发包。
+
+例如，环绕饰品使用 `every(4)` 时，首次绘制立即提交完整模型，之后在服务器 tick 4、8、12… 提交动画帧，中间沿用上一帧。动画时间仍按实际经过的 tick 推进，否则动作会慢到原来的四分之一。如果改用从佩戴时开始计数的局部时钟，动画可能在 tick 5、9、13… 更新，持续转身时每 4 tick 就可能发两轮变换包。
 
 | 模式 | 模板平移的原点 | 跟随方式 |
 |---|---|---|
@@ -291,6 +300,8 @@ icon.setTransformation(new Transformation(
 ```
 
 同一轮多次设置延迟只发送最后一个值。只有持续显示同一成员且仍绑定同一模板的观察者会收到启动通知。首次显示、隐藏后恢复或换用另一个模板时，客户端收到当前目标，框架不会补播启动通知或恢复动画进度。单独调用 `invalidateTemplate` 也不会重启动画。
+
+`every(4)` 不会修改模板的插值时长。希望客户端在两次周期采样之间平滑过渡时，可在模板上设置 `display.setTransformationInterpolationDuration(4)`。
 
 持续绑定的跟随姿态和最终变换同时改变、插值时长大于零时，框架自动发送一次延迟 0 的启动通知。模板同轮变化也按此规则处理，显式延迟优先。后续转身仍可能重启文字淡出等共享时钟的动画。原版对各部件的平移独立做线性插值，快速转身时中间帧可能收拢。需要保持刚性时可将变换插值时长设为 0。
 

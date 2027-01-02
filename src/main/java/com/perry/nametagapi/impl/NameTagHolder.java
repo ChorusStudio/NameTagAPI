@@ -158,12 +158,12 @@ final class NameTagHolder {
     }
 
     // 所有业务回调结束后统一采样。固定组只处理一次，不重新遍历观察者。
-    void sample() {
+    void sample(int tick) {
         if (round.isEmpty()) return;
         base = FollowStrategy.usePosition(host, followMode) ? FollowStrategy.anchorPosition(host) : null;
         if (following == null || following.isEmpty()) return;
         var pose = new PlayerPose();
-        for (var group : following) group.resolve(pose, (ServerPlayer) host, base);
+        for (var group : following) group.resolve(pose, (ServerPlayer) host, base, tick);
     }
 
     void dispatch(boolean reassert) {

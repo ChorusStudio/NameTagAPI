@@ -15,10 +15,15 @@ import java.util.Objects;
  * 仅修改模板或槽高度也不会触发自动启动。原版 Display 的变换、阴影和部分文字属性
  * 共享插值进度，后续跟随更新可能重启文字淡出等动画。
  *
+ * <p>成员首次采样立即执行，此后在服务器 tick 数能被间隔整除时采样。
+ * 间隔内沿用上次姿态，新观察者也使用固定组的共享姿态。模板和布局变化仍可立即同步。
+ * {@link #BODY} 的倾斜、比例和挂点偏移也随姿态一起采样。
+ *
  * @param mode 跟随模式
  * @param pivot 槽内轴心（格），{@code null} 表示使用模式默认值
+ * @param intervalTicks 姿态采样间隔，必须为正数，{@link #NONE} 仅允许 1
  */
-public record PlayerFollow(Mode mode, Vec3 pivot) {
+public record PlayerFollow(Mode mode, Vec3 pivot, int intervalTicks) {
     public enum Mode { NONE, HEAD_YAW, HEAD, BODY_YAW, BODY }
 
     /** 保留原始变换和 Billboard，叠加槽高度。 */
@@ -32,8 +37,15 @@ public record PlayerFollow(Mode mode, Vec3 pivot) {
     /** 以躯干顶面中心为原点，随玩家缩放和倾斜，忽略槽高度。 */
     public static final PlayerFollow BODY = new PlayerFollow(Mode.BODY, null);
 
+    /** 默认每 tick 采样。 */
+    public PlayerFollow(Mode mode, Vec3 pivot) {
+        this(mode, pivot, 1);
+    }
+
     public PlayerFollow {
         Objects.requireNonNull(mode, "mode");
+        if (intervalTicks < 1) throw new IllegalArgumentException("intervalTicks 必须为正数");
+        if (mode == Mode.NONE && intervalTicks != 1) throw new IllegalArgumentException("NONE 不支持设置跟随间隔");
         if (pivot != null) {
             if (mode == Mode.NONE || mode == Mode.BODY) {
                 throw new IllegalStateException(mode + " 不支持自定义轴心");
@@ -47,6 +59,11 @@ public record PlayerFollow(Mode mode, Vec3 pivot) {
 
     /** 返回使用指定轴心的新值。轴心与模板平移使用相同坐标系，不含槽高度。 */
     public PlayerFollow around(Vec3 pivot) {
-        return new PlayerFollow(mode, Objects.requireNonNull(pivot, "pivot"));
+        return new PlayerFollow(mode, Objects.requireNonNull(pivot, "pivot"), intervalTicks);
+    }
+
+    /** 返回每隔指定 tick 数采样姿态的新值。保留轴心，不修改模板的插值时长。 */
+    public PlayerFollow every(int ticks) {
+        return new PlayerFollow(mode, pivot, ticks);
     }
 }

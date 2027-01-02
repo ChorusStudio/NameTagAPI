@@ -87,8 +87,9 @@ public final class IntegrationServer implements ModInitializer {
 
     private static int logicalTick;
 
-    static void step(ServerLevel level) {
+    static int step(ServerLevel level) {
         NameTagRegistry.tick(level.getServer(), ++logicalTick);
+        return logicalTick;
     }
 
     static void clear(Entity host) {
