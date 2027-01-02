@@ -6,6 +6,7 @@ import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -24,7 +25,7 @@ public final class DisplayGroup implements DisplayTag {
     private final int priority;
 
     private DisplayGroup(Builder builder) {
-        this.parts = List.copyOf(builder.parts);
+        this.parts = builder.resolvedParts();
         this.visibility = builder.visibility;
         this.showToSelf = builder.showToSelf;
         this.height = builder.height;
@@ -44,7 +45,7 @@ public final class DisplayGroup implements DisplayTag {
         return new Builder();
     }
 
-    /** 按构建顺序返回只读列表。列表只包含成员，不携带可见性或布局设置。 */
+    /** 只读成员列表，保留每个成员的最终跟随设置，不携带整组可见性或布局。 */
     public List<DisplayPart> parts() {
         return this.parts;
     }
@@ -81,6 +82,8 @@ public final class DisplayGroup implements DisplayTag {
 
     public static final class Builder {
         private final List<DisplayPart> parts = new ArrayList<>();
+        private final BitSet overrides = new BitSet();
+        private PlayerFollow follow = PlayerFollow.NONE;
         private BiPredicate<Entity, ServerPlayer> visibility = (host, viewer) -> true;
         private boolean showToSelf;
         private double height = NameTagConfig.DEFAULT_LINE_HEIGHT;
@@ -89,9 +92,32 @@ public final class DisplayGroup implements DisplayTag {
         private Builder() {
         }
 
+        /** 设置所有未显式指定跟随方式的成员的默认值，与添加顺序无关。 */
+        public Builder follow(PlayerFollow follow) {
+            this.follow = Objects.requireNonNull(follow, "follow");
+            return this;
+        }
+
         public Builder part(String key, Display display) {
             this.parts.add(new DisplayPart(key, display));
             return this;
+        }
+
+        /** 覆盖组默认值，传入 PlayerFollow.NONE 可单独关闭跟随。 */
+        public Builder part(String key, Display display, PlayerFollow follow) {
+            this.parts.add(new DisplayPart(key, display, follow));
+            this.overrides.set(this.parts.size() - 1);
+            return this;
+        }
+
+        private List<DisplayPart> resolvedParts() {
+            if (follow.equals(PlayerFollow.NONE)) return List.copyOf(parts);
+            var result = new ArrayList<>(parts);
+            for (int i = overrides.nextClearBit(0); i < parts.size(); i = overrides.nextClearBit(i + 1)) {
+                DisplayPart part = parts.get(i);
+                result.set(i, new DisplayPart(part.key(), part.display(), follow));
+            }
+            return List.copyOf(result);
         }
 
         /** 允许玩家看到自己的这一组。仍受 {@link #visibleWhen} 限制。 */

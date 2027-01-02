@@ -112,6 +112,7 @@ public final class NameTagRegistry {
         if (tag instanceof TextTag && tag instanceof DisplayTag) {
             throw new IllegalArgumentException("Tag implements both TextTag and DisplayTag");
         }
+        if (tag instanceof DisplayGroup group) NameTagSlot.checkHost(host, id, group.parts());
         if (defer()) {
             if (!removed(host)) enqueue(new Attach(host, id, tag));
         } else {
@@ -418,6 +419,7 @@ public final class NameTagRegistry {
             }
             for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).prepare(tick);
             DisplaySource.captureAll();
+            for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).layout();
             int interval = NameTagConfig.REASSERT_INTERVAL_TICKS;
             boolean reassert = interval > 0 && tick % interval == 0;
             for (int i = 0; i < ROUND.size(); i++) {

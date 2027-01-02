@@ -64,6 +64,7 @@ public final class IntegrationServer implements ModInitializer {
             try {
                 ServerLevel level = server.overworld();
                 ContractChecks.run(level);
+                PlayerFollowChecks.run(level);
                 lifecycle(level);
                 dynamicGroup(level);
                 replaceTextAndDisplay(level);

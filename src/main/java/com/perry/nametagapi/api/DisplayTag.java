@@ -7,7 +7,8 @@ import java.util.List;
 
 /**
  * 一个槽可容纳多个 Display。整组只参与一次可见性判断、优先级排序和高度计算，
- * 成员的位置与样式由调用方在 Display 上设置，API 在发送时叠加槽的抬升量。
+ * 每个成员保留自己的跟随配置。除 PlayerFollow.BODY 外，发送时叠加槽的抬升量。
+ * 非玩家宿主只能使用 PlayerFollow.NONE，动态列表违反此限制时按回调失败处理。
  * <p>
  * 所有观察者共用固定成员时，推荐用 {@link DisplayGroup#builder()} 构建 {@link DisplayGroup}。
  * 需要按观察者提供不同成员时，实现 {@link #parts} 和 {@link #updateIntervalTicks}。

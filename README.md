@@ -206,7 +206,39 @@ DisplayTag personalized = new DisplayTag() {
 NameTags.attach(host, id, personalized);
 ```
 
-`parts()` 只返回成员，上例显式保留可见性，采用默认优先级和行高。成员一旦选中，模板更新无需等待下一次选择。
+`parts()` 保留每个成员的 key、模板和最终跟随设置。上例显式保留整组可见性，采用默认优先级和行高。成员一旦选中，模板和跟随更新无需等待下一次选择。
+
+## 让装饰跟随玩家
+
+下面的 `player` 是 `ServerPlayer`。给帽檐和帽尖设置同一轴心，背包使用躯干局部坐标，文字保留自己的 Billboard。
+
+```java
+var outfit = DisplayGroup.builder()
+        .follow(PlayerFollow.HEAD)
+        .part("brim", brim)
+        .part("top", top)
+        .part("pack", pack, PlayerFollow.BODY)
+        .part("title", title, PlayerFollow.NONE)
+        .build();
+NameTags.attach(player, id, outfit);
+```
+
+两参 `part` 继承最后一次 `follow` 设置，默认 `NONE`。三参 `part` 始终覆盖它。动态 `DisplayTag` 可直接过滤 `outfit.parts()`，也可返回 `new DisplayPart("pack", pack, PlayerFollow.BODY)`。同一模板可用于不同玩家和模式，框架只修改虚拟实体的输出。
+
+| 模式 | 模板平移的原点 | 跟随方式 |
+|---|---|---|
+| `NONE` | 名牌槽 | 保持原有变换 |
+| `HEAD_YAW` | 名牌槽 | 视线水平角 |
+| `HEAD` | 名牌槽 | 视线水平角和俯仰角 |
+| `BODY_YAW` | 名牌槽 | 服务端身体水平角 |
+| `BODY` | 躯干顶面中心 | 身体朝向、姿态倾斜和玩家比例 |
+
+- 槽内旋转可用 `PlayerFollow.HEAD.around(Vec3.ZERO)` 指定轴心。两个纯水平模式默认绕槽原点，`HEAD` 默认绕标准玩家首槽的颈部参考点。轴心随槽抬升。帽子佩戴高度、潜行时的贴合和模型尺寸由模板决定。
+- `BODY` 以格为单位，零朝向时 +X 朝东、+Y 向上、+Z 向前。背包可从平移 `(0, -0.30, -0.20)` 开始。无需减去挂点或叠加玩家比例。槽仍参与排序和占高，前序槽不会推高背包。切换坐标系时需自行换算模板。身体角取服务端 `yBodyRot`，飞行转弯取运动估算，骑乘、睡眠、死亡和激流自旋按中立躯干近似。客户端预测和挥臂扭腰可能造成偏差。
+- 跟随成员要求 `FIXED` 且实体 yaw、pitch 打包后为零。模型自身旋转写入模板变换。条件不满足时，槽内旋转临时按 `NONE` 显示，`BODY` 单独撤下，全部撤下时不占高度。模板恢复兼容后自动显示。建议实体角度插值时长保持为零，避免恢复时叠加残余旋转。
+- 非玩家宿主只能使用 `NONE`。固定组在挂载前拒绝非法配置，动态列表按回调失败处理，仅隐藏该观察者本轮的这个槽。
+
+**升级注意**　两参 `DisplayPart` 构造仍默认使用 `NONE`。记录的相等性和哈希包含 `follow`，Java 记录模式需匹配三个分量。Kotlin 无目标类型的 `val add = builder::part` 需改为带类型的 `val add: (String, Display) -> DisplayGroup.Builder = builder::part`。
 
 ## 进阶参考
 
@@ -257,6 +289,8 @@ icon.setTransformation(new Transformation(
 ```
 
 同一轮多次设置延迟只发送最后一个值。只有持续显示同一成员且仍绑定同一模板的观察者会收到启动通知。首次显示、隐藏后恢复或换用另一个模板时，客户端收到当前目标，框架不会补播启动通知或恢复动画进度。单独调用 `invalidateTemplate` 也不会重启动画。
+
+跟随导致新变换目标且时长大于零时，框架会自动发送一次延迟 0 的启动通知。同轮显式延迟优先，后续转身仍可能重启文字淡出等共享时钟的动画。原版对各部件的平移独立做线性插值，快速转身时中间帧可能收拢。需要保持刚性时可将变换插值时长设为 0。
 
 ## 从 1.x 或 Display 开发版升级
 

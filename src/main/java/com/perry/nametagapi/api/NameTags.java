@@ -34,6 +34,7 @@ public final class NameTags {
      * 挂载已定义的标签，适合 {@link DisplayGroup}、{@link DisplayTag} 或混合标签集合。
      * 同 ID 替换保留排列位置，重复传入同一实例不会强制刷新。
      * 建议宿主入世成功后挂载。已移除宿主的请求会被忽略。
+     * @throws IllegalArgumentException 固定组在非玩家宿主上使用了玩家跟随，或定义同时实现两种标签接口
      */
     public static void attach(Entity host, Identifier id, Tag tag) {
         NameTagRegistry.attach(host, id, tag);

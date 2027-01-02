@@ -1,10 +1,15 @@
 package com.perry.nametagapi.impl;
 
+import com.perry.nametagapi.NameTagAPI;
 import com.perry.nametagapi.api.DisplayMember;
 import com.perry.nametagapi.api.DisplayPart;
+import com.perry.nametagapi.api.PlayerFollow;
+import com.perry.nametagapi.impl.PlayerPose.Transform;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -55,6 +60,10 @@ final class DisplayGroupState {
     private final ArrayList<Member> ordered = new ArrayList<>();
     private final ArrayList<Member> dirty = new ArrayList<>();
     private int users;
+    // 仅跟随组需要。数组按需复制，旧数组由各观察者持有到提交。
+    private Transform[] transforms;
+    private PlayerPose resolved;
+    private int visibleCount;
 
     DisplayGroupState(Identities identities) {
         this.identities = identities;
@@ -74,11 +83,16 @@ final class DisplayGroupState {
     private final class Member implements Runnable {
         final Key key;
         final Identity identity;
+        final PlayerFollow follow;
+        final int index;
+        long nextWarning;
         DisplaySource source;
         DisplaySource previousSource;
         boolean queued;
 
         Member(DisplayPart part, Level level) {
+            this.follow = part.follow();
+            this.index = ordered.size();
             this.key = new Key(part.key(), part.display().getType());
             this.source = DisplaySource.of(part.display());
             this.identity = identities.acquire(this.key, level);
@@ -98,13 +112,21 @@ final class DisplayGroupState {
             identities.release(this.key, this.identity);
         }
 
-        DisplaySource.Change change(DisplayGroupState previous) {
-            if (previous == DisplayGroupState.this) {
-                return this.previousSource == null ? DisplaySource.Change.UPDATE : DisplaySource.Change.REPLACE;
+        Transform transform(Transform[] frame) {
+            return frame == null ? null : frame[index];
+        }
+
+        Transform resolve(PlayerPose pose, ServerPlayer host, Vec3 base, Identifier slot) {
+            if (follow.mode() == PlayerFollow.Mode.NONE) return null;
+            String reason = source.incompatible();
+            if (reason == null) return pose.resolve(host, base, follow);
+            long now = System.currentTimeMillis();
+            if (now >= nextWarning) {
+                nextWarning = now + 5000;
+                NameTagAPI.LOGGER.warn("PlayerFollow {} on player #{} {}/{}: {}", follow.mode(),
+                        host.getId(), slot, key.name(), reason);
             }
-            Member old = previous == null ? null : previous.byKey.get(this.key.name());
-            if (old == null || this.identity != old.identity) return DisplaySource.Change.SPAWN;
-            return this.source == old.source ? DisplaySource.Change.UPDATE : DisplaySource.Change.REPLACE;
+            return follow.mode() == PlayerFollow.Mode.BODY ? Transform.HIDDEN : null;
         }
 
         DisplayMember snapshot(float lift) {
@@ -115,8 +137,12 @@ final class DisplayGroupState {
     /** 在固定组构造或业务回调边界完成列表及 key 校验。 */
     void initialize(List<DisplayPart> parts, Level level) {
         this.ordered.ensureCapacity(parts.size());
+        visibleCount = parts.size();
         for (DisplayPart part : parts) {
             Member member = new Member(part, level);
+            if (transforms == null && part.follow().mode() != PlayerFollow.Mode.NONE) {
+                transforms = new Transform[parts.size()];
+            }
             this.byKey.put(part.key(), member);
             this.ordered.add(member);
         }
@@ -127,8 +153,9 @@ final class DisplayGroupState {
         if (this.ordered.size() != parts.size()) return false;
         for (int i = 0; i < parts.size(); i++) {
             DisplayPart part = parts.get(i);
-            Key key = this.ordered.get(i).key;
-            if (!key.name().equals(part.key()) || key.type() != part.display().getType()) return false;
+            Member member = this.ordered.get(i);
+            if (!member.key.name().equals(part.key()) || member.key.type() != part.display().getType()
+                    || !member.follow.equals(part.follow())) return false;
         }
         // 先取得所有新订阅，再释放旧订阅。两个成员交换模板时不会短暂失去最后的订阅。
         for (int i = 0; i < parts.size(); i++) {
@@ -147,23 +174,61 @@ final class DisplayGroupState {
         return true;
     }
 
-    void collectRemoved(DisplayGroupState next, IntArrayList removed) {
-        if (next == this) return;
+    boolean followsPlayer() {
+        return transforms != null;
+    }
+
+    Transform[] transforms() {
+        return transforms;
+    }
+
+    void resolve(PlayerPose pose, ServerPlayer host, Vec3 base, Identifier slot) {
+        if (resolved == pose) return;
+        resolved = pose;
+        Transform[] next = transforms;
+        visibleCount = 0;
+        for (Member member : ordered) {
+            Transform value = member.resolve(pose, host, base, slot);
+            if (value != Transform.HIDDEN) visibleCount++;
+            if (Objects.equals(value, transforms[member.index])) continue;
+            if (next == transforms) next = transforms.clone();
+            next[member.index] = value;
+        }
+        transforms = next;
+    }
+
+    void collectRemoved(DisplayGroupState next, Transform[] old, IntArrayList removed) {
+        if (next == this && old == transforms) return;
         for (Member member : this.ordered) {
+            if (member.transform(old) == Transform.HIDDEN) continue;
             Member kept = next == null ? null : next.byKey.get(member.key.name());
-            if (kept == null || kept.identity != member.identity) removed.add(member.identity.id);
+            if (kept == null || kept.identity != member.identity || kept.transform(next.transforms) == Transform.HIDDEN) {
+                removed.add(member.identity.id);
+            }
         }
     }
 
     boolean sync(List<Packet<? super ClientGamePacketListener>> out, Vec3 at, float lift, float oldLift,
-                 DisplayGroupState previous) {
-        var members = previous == this && lift == oldLift ? this.dirty : this.ordered;
+                 DisplayGroupState previous, Transform[] old) {
+        var members = previous == this && lift == oldLift && old == transforms ? this.dirty : this.ordered;
         boolean spawned = false;
         for (int i = 0; i < members.size(); i++) {
             Member member = members.get(i);
-            var change = member.change(previous);
+            Transform pose = member.transform(transforms);
+            if (pose == Transform.HIDDEN) continue;
+            Member prior = previous == this ? member : previous == null ? null : previous.byKey.get(member.key.name());
+            Transform before = prior == null ? null : prior.transform(old);
+            DisplaySource.Change change;
+            if (prior == null || prior.identity != member.identity || before == Transform.HIDDEN) {
+                change = DisplaySource.Change.SPAWN;
+            } else if (prior.source != member.source || prior == member && member.previousSource != null) {
+                change = DisplaySource.Change.REPLACE;
+            } else {
+                if (!member.queued && (lift == oldLift || pose != null && pose.body()) && Objects.equals(before, pose)) continue;
+                change = DisplaySource.Change.UPDATE;
+            }
             spawned |= change == DisplaySource.Change.SPAWN;
-            member.source.send(out, member.identity.id, member.identity.uuid, at, lift, oldLift, change);
+            member.source.send(out, member.identity.id, member.identity.uuid, at, lift, oldLift, change, pose, before);
         }
         return spawned;
     }
@@ -182,22 +247,26 @@ final class DisplayGroupState {
     }
 
     int size() {
-        return this.ordered.size();
+        return visibleCount;
     }
 
-    int entityId(String key) {
+    int entityId(String key, Transform[] frame) {
         Member member = this.byKey.get(key);
-        return member == null ? -1 : member.identity.id;
+        return member == null || member.transform(frame) == Transform.HIDDEN ? -1 : member.identity.id;
     }
 
     int writeIds(int[] ids, int offset) {
-        for (Member member : this.ordered) ids[offset++] = member.identity.id;
+        for (Member member : this.ordered) {
+            if (member.transform(transforms) != Transform.HIDDEN) ids[offset++] = member.identity.id;
+        }
         return offset;
     }
 
-    List<DisplayMember> snapshot(float lift) {
+    List<DisplayMember> snapshot(float lift, Transform[] frame) {
         List<DisplayMember> result = new ArrayList<>(this.ordered.size());
-        for (Member member : this.ordered) result.add(member.snapshot(lift));
+        for (Member member : this.ordered) {
+            if (member.transform(frame) != Transform.HIDDEN) result.add(member.snapshot(lift));
+        }
         return List.copyOf(result);
     }
 }

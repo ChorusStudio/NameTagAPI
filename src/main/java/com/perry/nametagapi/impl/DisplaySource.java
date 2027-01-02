@@ -1,5 +1,6 @@
 package com.perry.nametagapi.impl;
 
+import com.perry.nametagapi.impl.PlayerPose.Transform;
 import com.perry.nametagapi.mixin.DisplayAccessor;
 import com.perry.nametagapi.mixin.EntityAccessor;
 import com.perry.nametagapi.mixin.SynchedEntityDataAccessor;
@@ -52,6 +53,8 @@ public final class DisplaySource {
     private float yaw, pitch;
     private boolean rotated;
     private Vector3fc oldTranslation;
+    private Quaternionfc oldRotation;
+    private Vector3fc oldScale;
 
     public DisplaySource(Display display) {
         this.display = display;
@@ -94,6 +97,8 @@ public final class DisplaySource {
         this.defaults = this.writes = this.changes = null;
         this.refresh = this.rotated = false;
         this.oldTranslation = null;
+        this.oldRotation = null;
+        this.oldScale = null;
     }
 
     public void dataChanged(EntityDataAccessor<?> key) {
@@ -131,6 +136,8 @@ public final class DisplaySource {
             source.changes.clear();
             source.rotated = false;
             source.oldTranslation = null;
+            source.oldRotation = null;
+            source.oldScale = null;
         }
         CAPTURED.clear();
         DisplayGroupState.finishRound();
@@ -184,6 +191,8 @@ public final class DisplaySource {
                     continue;
                 }
                 if (i == DisplayAccessor.translation().id()) this.oldTranslation = (Vector3fc) before;
+                if (i == DisplayAccessor.leftRotation().id()) this.oldRotation = (Quaternionfc) before;
+                if (i == DisplayAccessor.scale().id()) this.oldScale = (Vector3fc) before;
             }
             this.snapshot[i] = next;
             this.defaults.set(i, !sharedFlags && isSpawnDefault(item));
@@ -214,13 +223,25 @@ public final class DisplaySource {
         };
     }
 
+    @SuppressWarnings("unchecked")
+    private <T> T value(EntityDataAccessor<T> field) {
+        return (T) snapshot[field.id()].value();
+    }
+
+    String incompatible() {
+        if (value(DisplayAccessor.billboardRenderConstraints()) != Display.BillboardConstraints.FIXED.ordinal()) {
+            return "billboard must be FIXED";
+        }
+        return Mth.packDegrees(yaw) != 0 || Mth.packDegrees(pitch) != 0 ? "nonzero entity rotation" : null;
+    }
+
     void send(List<Packet<? super ClientGamePacketListener>> out, int id, UUID uuid, Vec3 at,
-              float lift, float oldLift, Change change) {
+              float lift, float oldLift, Change change, Transform pose, Transform before) {
         if (change == Change.SPAWN) {
             out.add(NameTagPackets.addDisplay(id, uuid, this.display.getType(), at, this.yaw, this.pitch));
         }
-        if (change != Change.UPDATE || !this.changes.isEmpty() || lift != oldLift) {
-            var values = this.metadata(lift, oldLift, change);
+        if (change != Change.UPDATE || !this.changes.isEmpty() || lift != oldLift || !Objects.equals(pose, before)) {
+            var values = this.metadata(lift, oldLift, change, pose, before);
             if (!values.isEmpty()) out.add(new ClientboundSetEntityDataPacket(id, values));
         }
         if (change == Change.REPLACE || change == Change.UPDATE && this.rotated) {
@@ -228,27 +249,71 @@ public final class DisplaySource {
         }
     }
 
-    private List<DataValue<?>> metadata(float lift, float oldLift, Change change) {
+    private List<DataValue<?>> metadata(float lift, float oldLift, Change change, Transform pose, Transform before) {
         int translation = DisplayAccessor.translation().id();
-        Vector3fc local = (Vector3fc) this.snapshot[translation].value();
-        Vector3fc old = this.oldTranslation == null ? local : this.oldTranslation;
-        boolean moved = change != Change.UPDATE || old.x() != local.x() || old.z() != local.z()
-                || old.y() + oldLift != local.y() + lift;
         List<DataValue<?>> values = new ArrayList<>(change == Change.REPLACE ? this.items.length : 4);
-        if (change == Change.UPDATE) {
-            for (int i = this.changes.nextSetBit(0); i >= 0; i = this.changes.nextSetBit(i + 1)) {
-                if (i != translation) values.add(this.snapshot[i]);
-            }
-        } else {
-            for (int i = 0; i < this.snapshot.length; i++) {
-                if (i == translation || i == DisplayAccessor.interpolationDelay().id()) continue;
-                if (change == Change.REPLACE || !this.defaults.get(i)) values.add(this.snapshot[i]);
-            }
+        boolean update = change == Change.UPDATE;
+        boolean following = pose != null || update && before != null;
+        for (int i = update ? changes.nextSetBit(0) : 0; i >= 0 && i < snapshot.length;
+             i = update ? changes.nextSetBit(i + 1) : i + 1) {
+            if (i == translation) continue;
+            if (following && (i == DisplayAccessor.leftRotation().id() || i == DisplayAccessor.scale().id())) continue;
+            if (!update && i == DisplayAccessor.interpolationDelay().id()) continue;
+            if (change != Change.SPAWN || !defaults.get(i)) values.add(snapshot[i]);
         }
-        if (moved) {
-            values.add(DataValue.create(DisplayAccessor.translation(), new Vector3f(local.x(), local.y() + lift, local.z())));
+        if (following) {
+            appendTransform(values, lift, oldLift, change, pose, before);
+        } else {
+            Vector3fc local = value(DisplayAccessor.translation());
+            Vector3fc old = oldTranslation == null ? local : oldTranslation;
+            if (!update || old.x() != local.x() || old.z() != local.z() || old.y() + oldLift != local.y() + lift) {
+                values.add(DataValue.create(DisplayAccessor.translation(), new Vector3f(local.x(), local.y() + lift, local.z())));
+            }
         }
         return List.copyOf(values);
+    }
+
+    private record Output(Vector3fc translation, Quaternionfc rotation, Vector3fc scale) {
+        boolean sameRotation(Output other) {
+            Quaternionfc q = other.rotation;
+            return rotation.equals(q, 0) || rotation.x() == -q.x() && rotation.y() == -q.y()
+                    && rotation.z() == -q.z() && rotation.w() == -q.w();
+        }
+
+        boolean sameTarget(Output other) {
+            return translation.equals(other.translation) && sameRotation(other) && scale.equals(other.scale);
+        }
+    }
+
+    private Output output(Transform pose, float lift, boolean previous) {
+        Vector3fc t = previous && oldTranslation != null ? oldTranslation : value(DisplayAccessor.translation());
+        Quaternionfc l = previous && oldRotation != null ? oldRotation : value(DisplayAccessor.leftRotation());
+        Vector3fc s = previous && oldScale != null ? oldScale : value(DisplayAccessor.scale());
+        if (pose == null) return new Output(new Vector3f(t).add(0, lift, 0), l, s);
+        return new Output(pose.translate(t, lift), pose.rotation().mul(l, new Quaternionf()),
+                pose.body() ? s.mul(pose.scale(), new Vector3f()) : s);
+    }
+
+    private void appendTransform(List<DataValue<?>> values, float lift, float oldLift, Change change,
+                                 Transform pose, Transform before) {
+        Output next = output(pose, lift, false);
+        Output old = change == Change.UPDATE ? output(before, oldLift, true) : null;
+        if (old != null && next.sameTarget(old)) return;
+        if (old == null || !next.translation.equals(old.translation)) {
+            values.add(DataValue.create(DisplayAccessor.translation(), next.translation));
+        }
+        if ((old == null || !next.sameRotation(old)) && (change != Change.SPAWN || !next.rotation.equals(0, 0, 0, 1))) {
+            values.add(DataValue.create(DisplayAccessor.leftRotation(), next.rotation));
+        }
+        if ((old == null || !next.scale.equals(old.scale)) && (change != Change.SPAWN || !next.scale.equals(1, 1, 1))) {
+            values.add(DataValue.create(DisplayAccessor.scale(), next.scale));
+        }
+        // 同一模板的显式启动优先。固定新模板和新 lift，排除单纯的布局和模板变化。
+        var delay = DisplayAccessor.interpolationDelay();
+        if (old == null || pose == null || changes.get(delay.id()) || Objects.equals(pose, before)
+                || value(DisplayAccessor.interpolationDuration()) <= 0) return;
+        boolean localChanged = oldTranslation != null || oldRotation != null || oldScale != null || lift != oldLift;
+        if (!localChanged || !next.sameTarget(output(before, lift, false))) values.add(DataValue.create(delay, 0));
     }
 
     // 原版 serializer 会复制 ItemStack，但把向量、四元数和 Component 当作不可变值。

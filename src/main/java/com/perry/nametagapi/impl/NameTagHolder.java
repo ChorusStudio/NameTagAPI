@@ -34,6 +34,7 @@ final class NameTagHolder {
     private VirtualTextDisplay anchor;
     private int anchorUsers;
     private Vec3 base;
+    private PlayerPose pose;
     private boolean suspended;
 
     private record Mount(ServerPlayer player, int[] direct) {}
@@ -134,7 +135,6 @@ final class NameTagHolder {
 
     void prepare(int tick) {
         if (round.isEmpty()) return;
-        base = FollowStrategy.usePosition(host, followMode) ? FollowStrategy.anchorPosition(host) : null;
         if (orderedSlots == null) {
             orderedSlots = slots.values().toArray(NameTagSlot[]::new);
             for (int i = 0; i < orderedSlots.length; i++) orderedSlots[i].index = i;
@@ -155,6 +155,16 @@ final class NameTagHolder {
             if (viewer.removed) viewer.evict(0);
         }
         for (NameTagSlot slot : orderedSlots) slot.refresh = false;
+    }
+
+    // 所有回调及模板采集结束后，按同一份宿主状态求挂点、可显示成员和最终布局。
+    void layout() {
+        if (round.isEmpty()) return;
+        base = FollowStrategy.usePosition(host, followMode) ? FollowStrategy.anchorPosition(host) : null;
+        for (int i = 0; i < round.size(); i++) {
+            Viewer viewer = round.get(i);
+            if (viewer.valid()) viewer.layout();
+        }
     }
 
     void dispatch(boolean reassert) {
@@ -180,6 +190,7 @@ final class NameTagHolder {
     void finish() {
         round.clear();
         base = null;
+        pose = null;
         if (viewers.isEmpty()) outgoing.trimToSize();
     }
 
@@ -291,9 +302,16 @@ final class NameTagHolder {
                 if (view.prepare(host, player, tick)) target.add(view);
             }
             target.sort(BY_PRIORITY);
+        }
+
+        void layout() {
             double cursor = NameTagConfig.VANILLA_NAMETAG_GAP;
             for (int i = 0; i < target.size(); i++) {
                 var view = target.get(i);
+                if (view.followsPlayer()) {
+                    if (pose == null) pose = new PlayerPose();
+                    view.resolve(pose, (ServerPlayer) host, base);
+                }
                 if (view.size() == 0) continue;
                 if (!view.layout(host, player, cursor)) {
                     target.remove(i--);

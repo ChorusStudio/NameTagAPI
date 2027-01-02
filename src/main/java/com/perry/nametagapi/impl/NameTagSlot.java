@@ -12,6 +12,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
 
@@ -33,6 +34,15 @@ final class NameTagSlot {
     NameTagSlot(Identifier id, Tag tag) {
         this.id = id;
         this.tag = tag;
+    }
+
+    static void checkHost(Entity host, Identifier id, List<DisplayPart> parts) {
+        if (host instanceof ServerPlayer) return;
+        for (DisplayPart part : parts) {
+            if (part.follow().mode() != PlayerFollow.Mode.NONE) {
+                throw new IllegalArgumentException("PlayerFollow 仅适用于玩家: " + id + "/" + part.key());
+            }
+        }
     }
 
     private void release(DisplayGroupState state) {
@@ -74,6 +84,7 @@ final class NameTagSlot {
         private Tag current;
         private DisplayGroupState group;
         private DisplayGroupState target;
+        private PlayerPose.Transform[] committedPose;
         private boolean textBound;
         private Component text;
         private int interval;
@@ -154,6 +165,7 @@ final class NameTagSlot {
                     if (group != null && !(current instanceof DisplayGroup) && group.reuse(parts)) {
                         return select(group);
                     }
+                    checkHost(host, id, parts);
                     if (parts.size() == 1) {
                         Objects.requireNonNull(parts.getFirst());
                     } else if (parts.size() > 1) {
@@ -200,23 +212,30 @@ final class NameTagSlot {
             return false;
         }
 
+        boolean followsPlayer() {
+            return target != null && target.followsPlayer();
+        }
+
+        void resolve(PlayerPose pose, ServerPlayer host, Vec3 base) {
+            target.resolve(pose, host, base, id);
+        }
+
         int size() {
             return target == null ? 1 : target.size();
         }
 
         boolean needsAppend() {
-            // 原生 Display 的最终变化在所有布局完成之后才采集。
             return target != null || changes != 0;
         }
 
         void collectRemoved(IntArrayList removed) {
-            if (group != null) group.collectRemoved(selected ? target : null, removed);
+            if (group != null) group.collectRemoved(selected ? target : null, committedPose, removed);
             else if (!selected || target != null) removed.add(textDisplay.id);
         }
 
         /** 返回本次是否生成了新身份。 */
         boolean append(List<Packet<? super ClientGamePacketListener>> out, Entity host) {
-            if (target != null) return target.sync(out, host.position(), nextLift, lift, group);
+            if (target != null) return target.sync(out, host.position(), nextLift, lift, group, committedPose);
             if (!textBound) out.add(NameTagPackets.addDisplay(textDisplay.id, textDisplay.uuid, host.position()));
             if (changes != 0) {
                 out.add(textDisplay.dataPacket(text, nextLift, flags, background, opacity, changes));
@@ -231,12 +250,12 @@ final class NameTagSlot {
         }
 
         int entityId(String key) {
-            if (group != null) return group.entityId(key);
+            if (group != null) return group.entityId(key, committedPose);
             return textBound && "main".equals(key) ? textDisplay.id : -1;
         }
 
         List<DisplayMember> snapshot() {
-            if (group != null) return group.snapshot(lift);
+            if (group != null) return group.snapshot(lift, committedPose);
             return List.of(new DisplayMember("main", EntityTypes.TEXT_DISPLAY, textDisplay.id, textDisplay.uuid, lift));
         }
 
@@ -251,6 +270,7 @@ final class NameTagSlot {
         void commit() {
             if (group != target) release(group);
             group = target;
+            committedPose = group == null ? null : group.transforms();
             if (textBound && group != null) dropText();
             textBound = group == null;
             lift = nextLift;
@@ -262,6 +282,7 @@ final class NameTagSlot {
             if (target != group) release(target);
             release(group);
             group = target = null;
+            committedPose = null;
             current = null;
             textBound = selected = false;
         }
