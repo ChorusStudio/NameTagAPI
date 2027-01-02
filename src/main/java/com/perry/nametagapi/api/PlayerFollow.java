@@ -6,7 +6,17 @@ import java.util.Objects;
 
 /**
  * 玩家身上一个 Display 的坐标系。调用方负责模板朝向，建议使用 FIXED 和零实体角，局部旋转写入变换。
- * pivot 为槽内轴心（格），null 表示使用模式默认值。跟随会重启该 Display 的变换插值。
+ *
+ * <p>同一观察者持续看见同一虚拟实体且模板未更换时，若跟随姿态和最终变换都改变，
+ * 且模板的变换插值时长大于零，框架会发送一次延迟为零的插值启动通知。
+ * 模板同轮变化也适用，调用方同轮显式设置的延迟优先。框架保留模板的插值时长。
+ *
+ * <p>首次显示、隐藏后恢复、更换模板或退出跟随时不自动启动插值。
+ * 仅修改模板或槽高度也不会触发自动启动。原版 Display 的变换、阴影和部分文字属性
+ * 共享插值进度，后续跟随更新可能重启文字淡出等动画。
+ *
+ * @param mode 跟随模式
+ * @param pivot 槽内轴心（格），{@code null} 表示使用模式默认值
  */
 public record PlayerFollow(Mode mode, Vec3 pivot) {
     public enum Mode { NONE, HEAD_YAW, HEAD, BODY_YAW, BODY }

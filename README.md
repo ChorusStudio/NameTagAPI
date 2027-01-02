@@ -1,4 +1,4 @@
-# NameTagAPI 2.0.0
+# NameTagAPI 2.1.0
 
 给 Minecraft 实体挂文字、物品或方块。仅支持 Fabric 独立服务端，客户端无需安装本模组。
 
@@ -68,14 +68,16 @@ dependencies {
     minecraft("com.mojang:minecraft:26.4.1")
     implementation("net.fabricmc:fabric-loader:0.20.1")
     implementation("net.fabricmc.fabric-api:fabric-api:0.170.0+26.4.1")
-    implementation("com.perry:NameTagAPI:2.0.0+26.4.1")
+    implementation("com.perry:NameTagAPI:2.1.0+26.4.1")
 }
 ```
 
-在服务端模组的 `fabric.mod.json` 的 `depends` 中加入 `"nametagapi": ">=2.0.0 <3.0.0"`。旧调用者需要先限制在 1.x。升级或回退时，同步切换依赖和下游模组。
+在服务端模组的 `fabric.mod.json` 的 `depends` 中加入 `"nametagapi": ">=2.1.0 <3.0.0"`。`PlayerFollow` 及带跟随配置的成员接口从 2.1.0 起可用。只使用 2.0.0 接口的已有模组可保留原来的 2.0.0 下限。尚未迁移的 1.x 调用者应限制在 1.x。
 
 <details>
 <summary>1.21.11 移植版的目标配置（Java 21）</summary>
+
+当前 1.21.11 移植版为 2.0.0，运行时依赖用 `"nametagapi": ">=2.0.0 <3.0.0"`，不含下文的玩家跟随功能。
 
 此配置要求从对应的 1.21.11 移植源码发布本地制品，不能直接使用本分支的 26.4.1 JAR。下游使用 Fabric Loom Remap 和 Mojang 映射，保留传递访问加宽以调用 Display 的 setter。示例中的实体常量类改为 `EntityType`。
 

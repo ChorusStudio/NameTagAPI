@@ -6,8 +6,11 @@ import com.perry.nametagapi.impl.FollowMode;
 import com.perry.nametagapi.impl.NameTagRegistry;
 import com.perry.nametagapi.integration.IntegrationServer.Probe;
 import com.perry.nametagapi.mixin.DisplayAccessor;
+import io.netty.buffer.Unpooled;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Rot;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.syncher.EntityDataAccessor;
@@ -15,6 +18,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Pose;
@@ -160,8 +164,37 @@ final class PlayerFollowChecks {
         owner.reset();
         item.setYRot(2);
         step(level);
-        check(owner.metadataCount == 0 && id(host, owner, "hat") == hat, "entity yaw disabled follow");
+        check(owner.packetCount == 1 && id(host, owner, "hat") == hat, "entity yaw changed binding");
+        checkRotation(owner, hat, 2, 0);
+        owner.reset();
+        item.setYRot(2.1f);
+        step(level);
+        check(owner.sends == 0, "same packed yaw resent");
+        item.setXRot(-30);
+        step(level);
+        check(owner.packetCount == 1, "pitch-only update");
+        checkRotation(owner, hat, 2.1f, -30);
+        owner.reset();
+        item.setYRot(0);
+        item.setXRot(0);
+        step(level);
+        check(owner.packetCount == 1, "zero rotation reset");
+        checkRotation(owner, hat, 0, 0);
         clear(host);
+    }
+
+    private static void checkRotation(Probe probe, int id, float yaw, float pitch) {
+        check(probe.packets.getLast() instanceof Rot, "expected entity rotation last");
+        var buffer = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            Rot.STREAM_CODEC.encode(buffer, (Rot) probe.packets.getLast());
+            check(buffer.readVarInt() == id, "rotation targeted wrong virtual entity");
+            buffer.readBoolean(); // onGround
+            check(buffer.readByte() == Mth.packDegrees(yaw) && buffer.readByte() == Mth.packDegrees(pitch),
+                    "incorrect packed yaw or pitch");
+        } finally {
+            buffer.release();
+        }
     }
 
     private static void shared(ServerLevel level) {
@@ -268,9 +301,14 @@ final class PlayerFollowChecks {
         var host = owner.player;
         host.yBodyRot = 0;
         var pack = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        pack.setYRot(45);
+        pack.setXRot(-22.5f);
         NameTags.attach(host, GROUP, DisplayGroup.builder().showToSelf().part("pack", pack, PlayerFollow.BODY).build());
         step(level);
         int first = id(host, owner, "pack");
+        check(owner.count(Rot.class) == 0 && owner.packets.stream().anyMatch(packet ->
+                packet instanceof ClientboundAddEntityPacket add && add.getId() == first
+                        && add.getYRot() == 45 && add.getXRot() == -22.5f), "initial entity rotation");
         owner.reset();
         pack.setYRot(90);
         pack.setBillboardConstraints(Display.BillboardConstraints.CENTER);
@@ -279,6 +317,8 @@ final class PlayerFollowChecks {
         check(id(host, owner, "pack") == first && owner.removed() == 0
                 && owner.count(ClientboundSetPassengersPacket.class) == 0, "template settings changed membership");
         var data = owner.metadata(first);
+        check(owner.packetCount == 2 && owner.packets.getFirst() == data, "follow metadata must precede rotation");
+        checkRotation(owner, first, 90, -22.5f);
         check(has(data, DisplayAccessor.leftRotation()) && value(data, DisplayAccessor.billboardRenderConstraints())
                 == Display.BillboardConstraints.CENTER.ordinal(), "template settings suppressed BODY or billboard");
         clear(host);
