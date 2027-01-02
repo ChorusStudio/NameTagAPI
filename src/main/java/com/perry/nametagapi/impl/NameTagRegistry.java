@@ -419,7 +419,7 @@ public final class NameTagRegistry {
             }
             for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).prepare(tick);
             DisplaySource.captureAll();
-            for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).layout();
+            for (int i = 0; i < ROUND.size(); i++) ROUND.get(i).sample();
             int interval = NameTagConfig.REASSERT_INTERVAL_TICKS;
             boolean reassert = interval > 0 && tick % interval == 0;
             for (int i = 0; i < ROUND.size(); i++) {

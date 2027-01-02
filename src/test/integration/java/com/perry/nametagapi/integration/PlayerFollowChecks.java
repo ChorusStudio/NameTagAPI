@@ -40,7 +40,7 @@ final class PlayerFollowChecks {
         shared(level);
         body(level);
         prone(level);
-        recovery(level);
+        templateOwnership(level);
         branches(level);
         invalidHost(level);
     }
@@ -151,14 +151,16 @@ final class PlayerFollowChecks {
         near(value(owner.metadata(hat), DisplayAccessor.translation()), -1.6928125f, -.3928125f, 0);
         check(value(owner.metadata(hat), delay) == 5, "same-source switch lost event");
         owner.reset();
+        item.getEntityData().set(DisplayAccessor.translation(), new Vector3f(0, 2, 0));
+        host.setXRot(0);
+        step(level);
+        data = owner.metadata(hat);
+        near(value(data, DisplayAccessor.translation()), 0, 2.3f, 0);
+        check(value(data, delay) == 0, "simultaneous pose and template update");
+        owner.reset();
         item.setYRot(2);
         step(level);
-        near(value(owner.metadata(hat), DisplayAccessor.translation()), 0, 1.3f, 0);
-        check(!has(owner.metadata(hat), delay), "fallback restarted clock");
-        owner.reset();
-        item.setYRot(.1f);
-        step(level);
-        check(value(owner.metadata(hat), delay) == 0 && id(host, owner, "hat") == hat, "quantized recovery");
+        check(owner.metadataCount == 0 && id(host, owner, "hat") == hat, "entity yaw disabled follow");
         clear(host);
     }
 
@@ -261,35 +263,24 @@ final class PlayerFollowChecks {
         clear(host);
     }
 
-    private static void recovery(ServerLevel level) {
-        var owner = new Probe(level, "Recovery");
+    private static void templateOwnership(ServerLevel level) {
+        var owner = new Probe(level, "Template");
         var host = owner.player;
-        var a = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
-        var b = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
-        b.setBillboardConstraints(Display.BillboardConstraints.CENTER);
-        NameTags.attach(host, GROUP, DisplayGroup.builder().showToSelf().follow(PlayerFollow.BODY)
-                .part("a", a).part("b", b).build());
+        host.yBodyRot = 0;
+        var pack = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
+        NameTags.attach(host, GROUP, DisplayGroup.builder().showToSelf().part("pack", pack, PlayerFollow.BODY).build());
         step(level);
-        int first = id(host, owner, "a");
+        int first = id(host, owner, "pack");
         owner.reset();
-        a.setYRot(90);
-        b.setBillboardConstraints(Display.BillboardConstraints.FIXED);
+        pack.setYRot(90);
+        pack.setBillboardConstraints(Display.BillboardConstraints.CENTER);
+        host.yBodyRot = 90;
         step(level);
-        int second = id(host, owner, "b");
-        check(owner.removedOnly(first) && owner.count(ClientboundAddEntityPacket.class) == 1
-                && owner.count(ClientboundSetPassengersPacket.class) == 1, "same count, different members");
-        check(!NameTags.playTotemEffect(host, host, GROUP, "a"), "hidden member accepted effect");
-        owner.reset();
-        b.setYRot(90);
-        step(level);
-        check(owner.removedOnly(second) && NameTags.visible(host, host).isEmpty(), "all hidden");
-        owner.reset();
-        a.setYRot(0);
-        b.setYRot(0);
-        a.setTransformationInterpolationDelay(3);
-        step(level);
-        check(owner.count(ClientboundAddEntityPacket.class) == 2 && NameTags.visible(host, host).get(GROUP).size() == 2
-                && !has(owner.metadata(id(host, owner, "a")), DisplayAccessor.interpolationDelay()), "recovery");
+        check(id(host, owner, "pack") == first && owner.removed() == 0
+                && owner.count(ClientboundSetPassengersPacket.class) == 0, "template settings changed membership");
+        var data = owner.metadata(first);
+        check(has(data, DisplayAccessor.leftRotation()) && value(data, DisplayAccessor.billboardRenderConstraints())
+                == Display.BillboardConstraints.CENTER.ordinal(), "template settings suppressed BODY or billboard");
         clear(host);
     }
 
@@ -300,17 +291,19 @@ final class PlayerFollowChecks {
         var extra = new Display.ItemDisplay(EntityTypes.ITEM_DISPLAY, level);
         var group = DisplayGroup.builder().showToSelf().follow(PlayerFollow.BODY);
         for (int i = 0; i < 64; i++) group.part("tile" + i, common);
-        NameTags.attach(host, GROUP, group.part("extra", extra).build());
+        var smaller = group.build();
+        var larger = group.part("extra", extra).build();
+        NameTags.attach(host, GROUP, larger);
         step(level);
         int tile = id(host, owner, "tile0");
         check(owner.count(ClientboundSetPassengersPacket.class) == 3, "65 members require two branches");
         owner.reset();
-        extra.setYRot(10);
+        NameTags.attach(host, GROUP, smaller);
         step(level);
         check(owner.removed() == 3 && owner.count(ClientboundSetPassengersPacket.class) == 1
                 && NameTags.visible(host, host).get(GROUP).size() == 64, "stale passenger branches");
         owner.reset();
-        extra.setYRot(0);
+        NameTags.attach(host, GROUP, larger);
         step(level);
         check(owner.count(ClientboundAddEntityPacket.class) == 3 && id(host, owner, "tile0") == tile,
                 "restoring branches rebuilt existing members");

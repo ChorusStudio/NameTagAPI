@@ -34,7 +34,7 @@ final class NameTagHolder {
     private VirtualTextDisplay anchor;
     private int anchorUsers;
     private Vec3 base;
-    private PlayerPose pose;
+    private Set<DisplayGroupState> following;
     private boolean suspended;
 
     private record Mount(ServerPlayer player, int[] direct) {}
@@ -157,14 +157,13 @@ final class NameTagHolder {
         for (NameTagSlot slot : orderedSlots) slot.refresh = false;
     }
 
-    // 所有回调及模板采集结束后，按同一份宿主状态求挂点、可显示成员和最终布局。
-    void layout() {
+    // 所有业务回调结束后统一采样。固定组只处理一次，不重新遍历观察者。
+    void sample() {
         if (round.isEmpty()) return;
         base = FollowStrategy.usePosition(host, followMode) ? FollowStrategy.anchorPosition(host) : null;
-        for (int i = 0; i < round.size(); i++) {
-            Viewer viewer = round.get(i);
-            if (viewer.valid()) viewer.layout();
-        }
+        if (following == null || following.isEmpty()) return;
+        var pose = new PlayerPose();
+        for (var group : following) group.resolve(pose, (ServerPlayer) host, base);
     }
 
     void dispatch(boolean reassert) {
@@ -190,7 +189,7 @@ final class NameTagHolder {
     void finish() {
         round.clear();
         base = null;
-        pose = null;
+        if (following != null) following.clear();
         if (viewers.isEmpty()) outgoing.trimToSize();
     }
 
@@ -302,20 +301,18 @@ final class NameTagHolder {
                 if (view.prepare(host, player, tick)) target.add(view);
             }
             target.sort(BY_PRIORITY);
-        }
-
-        void layout() {
             double cursor = NameTagConfig.VANILLA_NAMETAG_GAP;
             for (int i = 0; i < target.size(); i++) {
                 var view = target.get(i);
-                if (view.followsPlayer()) {
-                    if (pose == null) pose = new PlayerPose();
-                    view.resolve(pose, (ServerPlayer) host, base);
-                }
                 if (view.size() == 0) continue;
                 if (!view.layout(host, player, cursor)) {
                     target.remove(i--);
                     continue;
+                }
+                var group = view.followGroup();
+                if (group != null) {
+                    if (following == null) following = new HashSet<>();
+                    following.add(group);
                 }
                 count += view.size();
                 cursor += view.height;

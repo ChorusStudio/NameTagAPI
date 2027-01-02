@@ -12,7 +12,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
-import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
 
@@ -212,12 +211,8 @@ final class NameTagSlot {
             return false;
         }
 
-        boolean followsPlayer() {
-            return target != null && target.followsPlayer();
-        }
-
-        void resolve(PlayerPose pose, ServerPlayer host, Vec3 base) {
-            target.resolve(pose, host, base, id);
+        DisplayGroupState followGroup() {
+            return target != null && target.transforms() != null ? target : null;
         }
 
         int size() {
@@ -229,7 +224,7 @@ final class NameTagSlot {
         }
 
         void collectRemoved(IntArrayList removed) {
-            if (group != null) group.collectRemoved(selected ? target : null, committedPose, removed);
+            if (group != null) group.collectRemoved(selected ? target : null, removed);
             else if (!selected || target != null) removed.add(textDisplay.id);
         }
 
@@ -250,12 +245,12 @@ final class NameTagSlot {
         }
 
         int entityId(String key) {
-            if (group != null) return group.entityId(key, committedPose);
+            if (group != null) return group.entityId(key);
             return textBound && "main".equals(key) ? textDisplay.id : -1;
         }
 
         List<DisplayMember> snapshot() {
-            if (group != null) return group.snapshot(lift, committedPose);
+            if (group != null) return group.snapshot(lift);
             return List.of(new DisplayMember("main", EntityTypes.TEXT_DISPLAY, textDisplay.id, textDisplay.uuid, lift));
         }
 

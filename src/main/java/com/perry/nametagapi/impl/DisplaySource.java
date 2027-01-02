@@ -228,13 +228,6 @@ public final class DisplaySource {
         return (T) snapshot[field.id()].value();
     }
 
-    String incompatible() {
-        if (value(DisplayAccessor.billboardRenderConstraints()) != Display.BillboardConstraints.FIXED.ordinal()) {
-            return "billboard must be FIXED";
-        }
-        return Mth.packDegrees(yaw) != 0 || Mth.packDegrees(pitch) != 0 ? "nonzero entity rotation" : null;
-    }
-
     void send(List<Packet<? super ClientGamePacketListener>> out, int id, UUID uuid, Vec3 at,
               float lift, float oldLift, Change change, Transform pose, Transform before) {
         if (change == Change.SPAWN) {
@@ -279,10 +272,6 @@ public final class DisplaySource {
             return rotation.equals(q, 0) || rotation.x() == -q.x() && rotation.y() == -q.y()
                     && rotation.z() == -q.z() && rotation.w() == -q.w();
         }
-
-        boolean sameTarget(Output other) {
-            return translation.equals(other.translation) && sameRotation(other) && scale.equals(other.scale);
-        }
     }
 
     private Output output(Transform pose, float lift, boolean previous) {
@@ -298,7 +287,7 @@ public final class DisplaySource {
                                  Transform pose, Transform before) {
         Output next = output(pose, lift, false);
         Output old = change == Change.UPDATE ? output(before, oldLift, true) : null;
-        if (old != null && next.sameTarget(old)) return;
+        int start = values.size();
         if (old == null || !next.translation.equals(old.translation)) {
             values.add(DataValue.create(DisplayAccessor.translation(), next.translation));
         }
@@ -308,12 +297,12 @@ public final class DisplaySource {
         if ((old == null || !next.scale.equals(old.scale)) && (change != Change.SPAWN || !next.scale.equals(1, 1, 1))) {
             values.add(DataValue.create(DisplayAccessor.scale(), next.scale));
         }
-        // 同一模板的显式启动优先。固定新模板和新 lift，排除单纯的布局和模板变化。
+        // 只有同源绑定的姿态和最终变换都改变时才自动启动，同轮显式事件优先。
         var delay = DisplayAccessor.interpolationDelay();
-        if (old == null || pose == null || changes.get(delay.id()) || Objects.equals(pose, before)
-                || value(DisplayAccessor.interpolationDuration()) <= 0) return;
-        boolean localChanged = oldTranslation != null || oldRotation != null || oldScale != null || lift != oldLift;
-        if (!localChanged || !next.sameTarget(output(before, lift, false))) values.add(DataValue.create(delay, 0));
+        if (old != null && pose != null && values.size() != start && !Objects.equals(pose, before)
+                && !changes.get(delay.id()) && value(DisplayAccessor.interpolationDuration()) > 0) {
+            values.add(DataValue.create(delay, 0));
+        }
     }
 
     // 原版 serializer 会复制 ItemStack，但把向量、四元数和 Component 当作不可变值。

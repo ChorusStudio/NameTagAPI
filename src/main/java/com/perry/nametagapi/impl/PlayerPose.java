@@ -20,8 +20,6 @@ final class PlayerPose {
 
     // 槽内 offset = p - Qp，躯干 offset = J - A。四元数一经发布不再修改。
     record Transform(Quaternionfc rotation, Vec3 offset, float scale, boolean body) {
-        static final Transform HIDDEN = new Transform(null, Vec3.ZERO, 0, true);
-
         Vector3f translate(Vector3fc local, float lift) {
             return rotation.transform(local, new Vector3f()).mul(scale)
                     .add((float) offset.x, (float) offset.y + (body ? 0 : lift), (float) offset.z);

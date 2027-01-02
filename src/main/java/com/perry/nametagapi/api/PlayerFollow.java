@@ -5,7 +5,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.Objects;
 
 /**
- * 玩家身上一个 Display 的坐标系。模板使用 FIXED 和零实体角，局部旋转写入变换。
+ * 玩家身上一个 Display 的坐标系。调用方负责模板朝向，建议使用 FIXED 和零实体角，局部旋转写入变换。
  * pivot 为槽内轴心（格），null 表示使用模式默认值。跟随会重启该 Display 的变换插值。
  */
 public record PlayerFollow(Mode mode, Vec3 pivot) {
