@@ -220,6 +220,15 @@ final class DisplayGroupState {
         CHANGED_GROUPS.clear();
     }
 
+    DisplayPart part(int index) {
+        var member = ordered.get(index);
+        return new DisplayPart(member.key.name(), member.source.display, member.follow);
+    }
+
+    DisplayMember member(int index, float lift) {
+        return ordered.get(index).snapshot(lift);
+    }
+
     int size() {
         return this.ordered.size();
     }

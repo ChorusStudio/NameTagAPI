@@ -60,7 +60,7 @@ public final class NameTagRegistry {
 
     private NameTagRegistry() {}
 
-    private static NameTagHolder find(Entity host) {
+    static NameTagHolder find(Entity host) {
         NameTagHolder holder = HOLDERS.get(registryId(host));
         return holder != null && holder.host == host ? holder : null;
     }

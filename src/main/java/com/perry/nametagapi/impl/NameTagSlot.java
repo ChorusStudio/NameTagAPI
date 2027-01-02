@@ -78,6 +78,8 @@ final class NameTagSlot {
         }
     }
 
+    record TextSnapshot(Component text, byte flags, int background, byte opacity) {}
+
     /** 只有已提交的成员和 lift 可供查询。其余求值缓存只在服务端线程使用。 */
     final class View {
         private Tag current;
@@ -100,6 +102,22 @@ final class NameTagSlot {
 
         NameTagSlot slot() {
             return NameTagSlot.this;
+        }
+
+        boolean isCurrent() {
+            return current == tag;
+        }
+
+        TextSnapshot textSnapshot() {
+            return new TextSnapshot(text, flags, background, opacity);
+        }
+
+        DisplayGroupState committedGroup() {
+            return group;
+        }
+
+        DisplayMember member(int index) {
+            return group == null ? snapshot().getFirst() : group.member(index, lift);
         }
 
         boolean prepare(Entity host, ServerPlayer player, int tick) {

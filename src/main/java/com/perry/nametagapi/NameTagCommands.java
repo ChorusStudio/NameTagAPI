@@ -10,8 +10,12 @@ import com.perry.nametagapi.api.NameTags;
 import com.perry.nametagapi.api.SeeThroughStatus;
 import com.perry.nametagapi.api.TextTag;
 import com.perry.nametagapi.impl.FollowMode;
+import com.perry.nametagapi.impl.NameTagInspect;
 import com.perry.nametagapi.impl.NameTagRegistry;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.permission.v1.PermissionNode;
+import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.CommandPermissionLevels;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -21,6 +25,7 @@ import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
@@ -40,6 +45,8 @@ import java.util.Locale;
  * 调试命令，删掉不影响其它文件。
  */
 public final class NameTagCommands {
+    private static final boolean LUCK_PERMS = FabricLoader.getInstance().isModLoaded("luckperms");
+
     private NameTagCommands() {
     }
 
@@ -56,10 +63,20 @@ public final class NameTagCommands {
                 register(dispatcher));
     }
 
+    private static LiteralArgumentBuilder<CommandSourceStack> restricted(LiteralArgumentBuilder<CommandSourceStack> command) {
+        if (!LUCK_PERMS) return command;
+        var node = PermissionNode.of(commandId(command.getLiteral()));
+        return command.requires(PermissionPredicates.require(node, PermissionLevel.GAMEMASTERS));
+    }
+
     private static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(Commands.literal("nametagapi")
-                .requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS))
-                .then(Commands.literal("add")
+        var root = Commands.literal("nametagapi");
+        if (!LUCK_PERMS) {
+            root.requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS));
+        }
+        dispatcher.register(root
+                .then(restricted(NameTagInspect.command()))
+                .then(restricted(Commands.literal("add"))
                         .then(Commands.argument("targets", EntityArgument.entities())
                                 .then(Commands.argument("text", ComponentArgument.textComponent()).executes(context -> {
                                     Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
@@ -70,8 +87,8 @@ public final class NameTagCommands {
                                     }
                                     return targets.size();
                                 }))))
-                .then(NameTagDemo.command())
-                .then(Commands.literal("demo1")
+                .then(restricted(NameTagDemo.command()))
+                .then(restricted(Commands.literal("demo1"))
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             Collection<? extends Entity> targets =
                                     EntityArgument.getEntities(context, "targets");
@@ -87,7 +104,7 @@ public final class NameTagCommands {
                             }
                             return targets.size();
                         })))
-                .then(Commands.literal("demo2")
+                .then(restricted(Commands.literal("demo2"))
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
                             for (Entity entity : targets) {
@@ -100,7 +117,7 @@ public final class NameTagCommands {
                             }
                             return targets.size();
                         })))
-                .then(Commands.literal("demo3")
+                .then(restricted(Commands.literal("demo3"))
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
                             for (Entity entity : targets) {
@@ -114,7 +131,7 @@ public final class NameTagCommands {
                             }
                             return targets.size();
                         })))
-                .then(Commands.literal("demo4")
+                .then(restricted(Commands.literal("demo4"))
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             ServerPlayer player = context.getSource().getPlayerOrException();
                             Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
@@ -134,7 +151,7 @@ public final class NameTagCommands {
                             }
                             return sent;
                         })))
-                .then(Commands.literal("group")
+                .then(restricted(Commands.literal("group"))
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
                             for (Entity entity : targets) {
@@ -142,7 +159,7 @@ public final class NameTagCommands {
                             }
                             return targets.size();
                         })))
-                .then(Commands.literal("dynamic")
+                .then(restricted(Commands.literal("dynamic"))
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
                             for (Entity entity : targets) {
@@ -150,7 +167,7 @@ public final class NameTagCommands {
                             }
                             return targets.size();
                         })))
-                .then(Commands.literal("batch")
+                .then(restricted(Commands.literal("batch"))
                         .then(Commands.argument("target", EntityArgument.entity())
                                 .then(Commands.argument("count", IntegerArgument.integer(1, 256)).executes(context -> {
                                     Entity target = EntityArgument.getEntity(context, "target");
@@ -158,8 +175,8 @@ public final class NameTagCommands {
                                     NameTags.attach(target, commandId("batch"), mosaic(target, count));
                                     return count;
                                 }))))
-                .then(followCommand())
-                .then(Commands.literal("clear")
+                .then(restricted(followCommand()))
+                .then(restricted(Commands.literal("clear"))
                         .then(Commands.argument("targets", EntityArgument.entities()).executes(context -> {
                             Collection<? extends Entity> targets = EntityArgument.getEntities(context, "targets");
                             for (Entity entity : targets) {

@@ -41,7 +41,7 @@ public final class DisplaySource {
     private static final Set<DisplaySource> PENDING = new LinkedHashSet<>();
     private static final List<DisplaySource> CAPTURED = new ArrayList<>();
 
-    private final Display display;
+    final Display display;
     private final DataItem<?>[] items;
     private Thread owner;
     private IdentityHashMap<Runnable, Boolean> listeners;

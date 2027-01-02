@@ -1,5 +1,6 @@
 package com.perry.nametagapi.integration;
 
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.perry.nametagapi.api.TextTag;
 import com.perry.nametagapi.impl.FollowMode;
 import com.perry.nametagapi.api.NameTags;
@@ -7,6 +8,8 @@ import com.perry.nametagapi.impl.NameTagRegistry;
 import com.perry.nametagapi.mixin.TextDisplayAccessor;
 import com.perry.nametagapi.integration.IntegrationServer.Probe;
 import io.netty.buffer.Unpooled;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.ParseContext;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
@@ -18,6 +21,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.server.players.PlayerList;
+import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
@@ -39,6 +43,7 @@ import static com.perry.nametagapi.integration.IntegrationServer.step;
 
 final class AdditionalChecks {
     static void run(ServerLevel level) {
+        commandPermissions(level);
         commandsAndPairing(level);
         specialHosts(level);
         migration(level);
@@ -125,6 +130,27 @@ final class AdditionalChecks {
             online.remove(before.getUUID());
             clear(before);
             clear(after);
+        }
+    }
+
+    private static void commandPermissions(ServerLevel level) {
+        var source = level.getServer().createCommandSourceStack();
+        var player = source.withPermission(LevelBasedPermissionSet.ALL);
+        var op = source.withPermission(LevelBasedPermissionSet.GAMEMASTER);
+        for (String command : new String[]{"inspect Steve", "add Steve hello", "demo", "demo off",
+                "demo1 Steve", "demo2 Steve", "demo3 Steve", "demo4 Steve", "group Steve", "dynamic Steve",
+                "batch Steve 1", "follow Steve auto", "clear Steve"}) {
+            check(!canRun(player, command), "unprivileged command " + command);
+            check(canRun(op, command), "missing gamemaster fallback " + command);
+        }
+    }
+
+    static boolean canRun(CommandSourceStack source, String command) {
+        try {
+            source.getServer().getCommands().parseBox().parse("nametagapi " + command, ParseContext.of(source)).unpack();
+            return true;
+        } catch (CommandSyntaxException denied) {
+            return false;
         }
     }
 

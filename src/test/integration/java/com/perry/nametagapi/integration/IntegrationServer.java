@@ -71,6 +71,7 @@ public final class IntegrationServer implements ModInitializer {
                 unchangedText(level);
                 anchor(level);
                 AdditionalChecks.run(level);
+                new InspectChecks().run(level);
                 benchmark(level, 128);
                 benchmark(level, 2048);
                 MultiplayerChecks.run(level);

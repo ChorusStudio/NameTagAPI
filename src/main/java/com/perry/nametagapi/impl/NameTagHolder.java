@@ -198,6 +198,25 @@ final class NameTagHolder {
         for (Viewer viewer : viewers.values()) viewer.invalidate(List.of());
     }
 
+    record Inspection(ServerPlayer viewer, NameTagSlot.View view) {}
+
+    // 仅在管理员查询时选取每个槽的一个已提交视图，不重新调用下游回调。
+    Map<NameTagSlot, Inspection> inspect(ServerPlayer preferred) {
+        var result = new HashMap<NameTagSlot, Inspection>();
+        for (Viewer viewer : viewers.values()) {
+            if (!viewer.valid()) continue;
+            for (var view : viewer.committed) {
+                if (!view.isCurrent()) continue;
+                var group = view.committedGroup();
+                if (group != null && group.size() == 0) continue;
+                if (viewer.player == preferred || !result.containsKey(view.slot())) {
+                    result.put(view.slot(), new Inspection(viewer.player, view));
+                }
+            }
+        }
+        return result;
+    }
+
     Map<Identifier, List<DisplayMember>> visible(ServerPlayer player) {
         Viewer viewer = viewerFor(player);
         if (viewer == null || viewer.committed.isEmpty() || !viewer.canQuery()) return Map.of();

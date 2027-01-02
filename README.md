@@ -331,6 +331,34 @@ icon.setTransformation(new Transformation(
 
 ## 跟随与调试
 
+### 命令权限
+
+未安装 LuckPerms 时，`/nametagapi` 沿用原版权限等级 2（游戏管理员）。安装 LuckPerms 后，按一级子命令检查 `nametagapi.command.<子命令>`。显式允许或拒绝优先，未设置的节点回退到原版权限等级 2。无需额外安装权限桥接模组。
+
+例如，只让审核组查看标签，禁止该组清除标签，并给管理组开放全部子命令。
+
+```mcfunction
+/lp group moderator permission set nametagapi.command.inspect true
+/lp group moderator permission set nametagapi.command.clear false
+/lp group admin permission set nametagapi.command.* true
+```
+
+可用节点后缀为 `inspect`、`add`、`demo`、`demo1` 至 `demo4`、`group`、`dynamic`、`batch`、`follow`、`clear`。`demo off` 沿用 `demo`，所有跟随模式共用 `follow`。只需查看详情时单独授予 `inspect`，该权限允许查看其他观察者看到的标签。原版选择器仍受各自权限限制，普通玩家可直接输入在线玩家名。
+
+### 查看标签
+
+管理员可以分两步查看在线玩家的标签。先列出槽位 ID 和 Display 数量，再点击槽位展开成员。槽位 ID 支持 Tab 补全，每页最多 8 个成员，可点击翻页。
+
+```mcfunction
+/nametagapi inspect @s
+/nametagapi inspect @s nametagapi:command/group
+/nametagapi inspect @s nametagapi:command/batch 2
+```
+
+将鼠标悬停在成员上可查看虚拟 UUID、实体 ID、槽抬升和显示属性。物品显示物品 ID、数量、ItemModel 和染色，方块显示完整方块状态，文字显示内容预览、颜色、不透明度、背景 ARGB、对齐、阴影和穿透设置。模板属性取查询时的值，可能与客户端插值中的画面不同。
+
+每个槽优先使用执行者的已提交视图，否则显示另一位可见观察者的视图，并标明观察者。无人可见时，固定组显示模板数量和模板 UUID，动态槽与文字槽显示 0 个可见实例。查询不会触发业务回调。
+
 普通宿主优先用虚拟乘客跟随，载具、已有乘客的宿主和部分特殊实体采用位置同步。超过 64 个虚拟乘客时分层挂载。超过协议包数上限时在同一轮拆成多个 Bundle。每个可见成员都有生成、网络和渲染成本。
 
 以下管理员命令在附近的牛身上叠加演示。最后两条会影响该宿主上所有模组的标签。
